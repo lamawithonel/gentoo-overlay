@@ -56,9 +56,12 @@
      media-fonts/bitter).
    - `sci-ml/strata/` -- the Strata LLM engine (ROCm only) and
      its OpenAI-compatible server: a read-only tree in
-     `/usr/lib/strata`, served by `strata@<tag>.service`.  One
-     packaged-mode patch, shared with 9999, moves every write
-     to `/var/lib/strata`; `strata-setup` writes the configs.
+     `/usr/lib/strata`, served by `strata@<tag>.service`.  The
+     engine's CMake root is upstream's `engine/`, and the server
+     and setup live in `terminal/`.  One packaged-mode patch,
+     shared with 9999, moves every write to `/var/lib/strata`;
+     `strata-setup` writes the configs.  A second patch passes
+     short vectors to the bf16 WMMA builtins for Clang 23.
    - `sec-policy/selinux-strata/` -- SELinux policy for
      sci-ml/strata.  Its version tracks the base policy, and
      RDEPEND caps the base below the next patch bundle because
@@ -127,8 +130,9 @@
      Set it in `.config/mise/config.local.toml` next to
      `MAKEOPTS`.
    - sci-ml/strata's specs also run outside Portage with the
-     mise-managed `pytest` (`mise exec -- pytest`), which carries
-     upstream's pinned requirements.  Under `FEATURES=test`,
+     mise-managed `pytest` (`mise exec -- pytest`, rooted at the
+     patched tree's `terminal/`), which carries upstream's pinned
+     requirements.  Under `FEATURES=test`,
      src_test needs the system `dev-python/pytest` instead.
  - To rebuild metadata cache (only for local use; do not
    commit): `egencache --update --repo=lamawithonel
