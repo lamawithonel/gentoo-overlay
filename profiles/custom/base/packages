@@ -42,6 +42,7 @@ app-portage/portpeek
 
 # Network
 net-analyzer/traceroute
+net-analyzer/mtr
 #net-dns/bind
 net-vpn/wireguard-tools
 
