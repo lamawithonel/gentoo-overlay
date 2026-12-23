@@ -65,7 +65,6 @@ dev-libs/tree-sitter-tsq
 dev-libs/tree-sitter-typescript
 
 # CAD/CAM
-media-gfx/blender
 media-gfx/openscad
 
 # Local LLMs
