@@ -12,6 +12,7 @@ dev-libs/openssl                        gmp rfc3779 sctp
 dev-libs/pkcs11-helper                  nss
 dev-libs/poco                           -data -file2pagecompiler -mongodb -net -pagecompiler -pdf
 dev-libs/rasqal                         gmp
+dev-libs/simdjson                       trailing-commas
 dev-libs/tmux                           jemalloc
 
 # required by app-emulation/qemu-8.1.5::gentoo[static-user]
