@@ -2,3 +2,4 @@ media-gfx/blender                       -X man openal
 media-gfx/imagemagick                   cxx fftw
 media-gfx/inkscape                      -cdr jemalloc -spell svg2
 media-gfx/krita:5                       -pdf
+media-gfx/openscad                      -egl glx hidapi
