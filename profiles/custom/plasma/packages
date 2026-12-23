@@ -12,7 +12,7 @@ app-editors/neovim
 app-shells/gentoo-zsh-completions
 app-shells/zsh
 app-shells/zsh-completions
-x11-terms/ghostty
+gui-terms/ghostty
 
 # Admin utils
 app-admin/r10k
