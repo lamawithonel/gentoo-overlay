@@ -56,14 +56,25 @@
      media-fonts/bitter).
    - `sci-ml/strata/` -- the Strata LLM engine (ROCm only) and
      its OpenAI-compatible server: a read-only tree in
-     `/usr/lib/strata`, served by `strata@<tag>.service`.  One
-     packaged-mode patch, shared with 9999, moves every write
-     to `/var/lib/strata`; `strata-setup` writes the configs.
+     `/usr/lib/strata`, served by `strata@<tag>.service`.  The
+     engine's CMake root is upstream's `engine/`, and the server
+     and setup live in `terminal/`.  One packaged-mode patch,
+     shared with 9999, moves every write to `/var/lib/strata`;
+     `strata-setup` writes the configs.  A second patch passes
+     short vectors to the bf16 WMMA builtins for Clang 23.
    - `sec-policy/selinux-strata/` -- SELinux policy for
-     sci-ml/strata.  Its version tracks the base policy, and
-     RDEPEND caps the base below the next patch bundle because
-     its `/dev/kfd` label must go once the base has one; bump
-     the two together.
+     sci-ml/strata.  Its version tracks the base policy.  The
+     module's own files carry Fedora's `hsa_device_t` for
+     `/dev/kfd`, and the 2.20260616 ebuild uses them as they
+     stand, capping the base below the next patch bundle because
+     two labels for one path fail the policy load.  From
+     2.20260922 the base labels `/dev/kfd` itself, so the
+     2.20260922_p1-r1 ebuild carries a `POLICY_PATCH` that
+     switches the module to `xserver_misc_device_t`, and its
+     pkg_postinst reloads every module so the new base loads.
+     ::gentoo keywords both base versions stable on amd64 and
+     arm64; keep both ebuilds until the maintainer drops the
+     older one.
 
 ## Conventions
 
@@ -127,8 +138,9 @@
      Set it in `.config/mise/config.local.toml` next to
      `MAKEOPTS`.
    - sci-ml/strata's specs also run outside Portage with the
-     mise-managed `pytest` (`mise exec -- pytest`), which carries
-     upstream's pinned requirements.  Under `FEATURES=test`,
+     mise-managed `pytest` (`mise exec -- pytest`, rooted at the
+     patched tree's `terminal/`), which carries upstream's pinned
+     requirements.  Under `FEATURES=test`,
      src_test needs the system `dev-python/pytest` instead.
  - To rebuild metadata cache (only for local use; do not
    commit): `egencache --update --repo=lamawithonel

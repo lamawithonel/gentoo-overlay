@@ -88,6 +88,64 @@ comma-separated list of names (ports are ignored).  The same list can
 go in the config as `"allowed_hosts": ["my-server.lan"]`, or set an
 API key (`"api_key"`) instead.
 
+## Network access
+
+The server itself reaches out only for MCP tool servers and for images
+given by URL.  `--offline` blocks both, and it stops the server at
+start when the config declares MCP servers, a `before_load` command, or
+remote image sources (`images` or `vision` with `remote_sources`,
+`allowed_hosts`, or `url`): remove those from the config first.  With
+`USE=default-offline` every instance starts with it; without the flag
+none does.  Either way, the `offline.conf` and `online.conf` drop-ins
+switch an instance (or all of them) to the other behaviour.  Install
+either one as `network.conf`: systemd applies drop-ins of different
+names in name order across directories, so an instance's `offline.conf`
+would lose to a template-wide `online.conf`, while an instance's
+`network.conf` replaces the template's.  Downloads and setup never go
+through the service.
+
+## Images
+
+With `USE=vision` the package installs two image readers next to the
+engine: `strata-vision-hip` on the GPU and `strata-vision` on the CPU.
+`strata-setup` finds them in the engine's `BUILD.json` and records the
+reader in the config, so a model with a picture encoder reads images.
+By default setup picks the GPU reader on a card with about 24 GB of
+video memory or more, and the CPU reader on a smaller card; the CPU
+reader is also the GPU reader's fallback.  Without the flag those
+models answer text only.
+
+## hipBLASLt tuning
+
+With `USE=hipblaslt` the engine uses hipBLASLt for the dense matrix
+products of the prompt and installs upstream's tuning tables in
+`/usr/lib/strata/engine/tuning`.  It loads the table for its GPU and
+the running hipBLASLt version by itself on RDNA 3 cards (gfx11, Strix
+Halo included).  Upstream measured a 128K-token prompt 82% faster with
+it on an RX 7900 XTX.  Set `Environment=STRATA_HIPBLASLT_TABLE=off` in
+a drop-in to turn that off.  RDNA 4 cards (gfx12) load no table by
+default; `Environment=STRATA_HIPBLASLT_TABLE=on` turns it on, but
+upstream ships no gfx12 table for hipBLASLt 1.4 (ROCm 10.1).  A card or
+hipBLASLt version without a table falls back to plain hipBLAS.
+
+## Models with their own engine
+
+DeepSeek-V4.1-Flash, Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air,
+NemoChonk, Qwen4-35B-A3B, Muse-Glimmer, and any model in upstream's
+model feed with a shape of its own run on separate engine programs.
+The source of the named families' engines is in the release, under
+`engine/src/`, and upstream's setup gets a ready-made engine through
+its signed update feed (or, for
+Hy4-Flash, Inkling-2-Mini, and Ling-3.2-Air, compiles one with
+`--build`).  This package builds only the Strata engine and never
+fetches one, so `strata-setup` stops when you choose one of those
+models.
+
+AngelSlim's Hy4-Flash GGUF builds pass that check, because upstream
+runs them on a Strata engine built with its Hy4-Flash GGUF code.  That
+code exists only in upstream's NVIDIA CUDA engine, so on an AMD card
+upstream's own check stops setup for them too.
+
 ## Huge pages
 
 The engine asks for its CPU expert arena in 2 MiB huge pages, all or
@@ -114,13 +172,19 @@ happening, reserve the pages at boot instead.
 
 `sec-policy/selinux-strata` runs the server and its engine in
 `strata_t`, for now as a permissive domain: denials are logged, not
-enforced.  It labels `/dev/kfd`, the ROCm compute node, as
-`hsa_device_t` (the type Fedora uses), which `strata_t` may open.
-Unconfined users keep ROCm access; confined user domains such as
-`staff_t` and `user_t` lose it.  Base policy 2.20260922 labels
-`/dev/kfd` on its own, and two labels for one path fail the policy
-load, so this package blocks every newer base policy until a matching
-`selinux-strata` bump, which drops its own label once the base has one.
+enforced.  Base policy 2.20260922 and later label `/dev/kfd`, the ROCm
+compute node, as `xserver_misc_device_t`, which `strata_t` may open.
+Older base policies leave it `device_t`, so `selinux-strata` versions
+for them label it `hsa_device_t` (the type Fedora uses) themselves.
+There, unconfined users keep ROCm access, but confined user domains
+such as `staff_t` and `user_t` lose it.  Two labels for one path fail
+the policy load, so those versions block newer base policies.  Upgrade
+`selinux-base-policy` and `selinux-strata` in one `emerge`.  The new
+base merges first and its load fails while the older strata module
+still labels `/dev/kfd`; the newer `selinux-strata` then reloads every
+module of each store, which brings in the new base.  If that reload
+fails it warns; run the `semodule -s <store> -i
+/usr/share/selinux/<store>/*.pp` it names.
 
 The package labels tcp 8095 as `strata_port_t`.  Label any other port
 an instance listens on, and delete that label before you uninstall the

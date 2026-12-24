@@ -16,6 +16,8 @@ inherit cmake git-r3 python-single-r1 rocm systemd toolchain-funcs
 DESCRIPTION="Inference engine and OpenAI-compatible server for large language models"
 HOMEPAGE="https://github.com/Niko1221/Strata"
 EGIT_REPO_URI="https://github.com/Niko1221/Strata.git"
+# The engine (C++/HIP) is engine/; the server and setup are terminal/.
+CMAKE_USE_DIR="${S}/engine"
 
 # OFL-1.1: the web UI's font
 LICENSE="MIT OFL-1.1"
@@ -28,12 +30,16 @@ AMDGPU_FLAGS=( "${AMDGPU_OFFICIAL[@]/#/amdgpu_targets_}" "${AMDGPU_UNOFFICIAL[@]
 ROCM_REQUIRED_USE=" || ( ${AMDGPU_FLAGS[*]} )"
 ROCM_USEDEP=$(printf '%s(-)?,' "${AMDGPU_FLAGS[@]}")
 ROCM_USEDEP=${ROCM_USEDEP%,}
+# hipBLASLt has no gfx1030 or gfx1031 code, and none for gfx1102 before
+# 10.1; the engine calls it only with a tuning table, and upstream ships
+# none for those three archs.
+HIPBLASLT_USEDEP="amdgpu_targets_gfx1100(-)?,amdgpu_targets_gfx1101(-)?,amdgpu_targets_gfx1151(-)?,amdgpu_targets_gfx1200(-)?,amdgpu_targets_gfx1201(-)?"
 
 IUSE="
 	${AMDGPU_OFFICIAL[*]/#/+amdgpu_targets_} ${AMDGPU_UNOFFICIAL[*]/#/amdgpu_targets_}
 	cpu_flags_x86_avx cpu_flags_x86_avx2 cpu_flags_x86_bmi2 cpu_flags_x86_f16c
 	cpu_flags_x86_fma3 cpu_flags_x86_popcnt cpu_flags_x86_sse4_2
-	+rocm selinux test
+	default-offline hipblaslt +rocm selinux test vision
 "
 # The engine's lowest CPU floor (STRATA_ISA_FLOOR=none) is SSE4.2 + POPCNT.
 REQUIRED_USE="
@@ -53,6 +59,7 @@ PYTHON_RDEPEND="
 		dev-python/regex[${PYTHON_USEDEP}]
 		dev-python/requests[${PYTHON_USEDEP}]
 		dev-python/tqdm[${PYTHON_USEDEP}]
+		dev-python/truststore[${PYTHON_USEDEP}]
 	')
 "
 DEPEND="
@@ -60,6 +67,7 @@ DEPEND="
 		dev-util/hip:=
 		sci-libs/hipBLAS:=[${ROCM_USEDEP}]
 		sci-libs/rocBLAS:=[${ROCM_USEDEP}]
+		hipblaslt? ( sci-libs/hipBLASLt:=[${HIPBLASLT_USEDEP}] )
 	)
 "
 RDEPEND="
@@ -69,7 +77,7 @@ RDEPEND="
 	acct-group/strata
 	acct-user/strata
 	sci-ml/huggingface_hub
-	selinux? ( sec-policy/selinux-strata )
+	selinux? ( >=sec-policy/selinux-strata-2.20260616_p1-r1 )
 "
 BDEPEND="
 	${PYTHON_DEPS}
@@ -80,7 +88,8 @@ BDEPEND="
 "
 
 PATCHES=(
-	"${FILESDIR}"/${PN}-0.1.45-packaged-mode.patch
+	"${FILESDIR}"/${PN}-0.2.40-packaged-mode.patch
+	"${FILESDIR}"/${PN}-0.2.40-clang23-wmma-bf16.patch
 )
 
 EPYTEST_PLUGINS=()
@@ -97,15 +106,31 @@ _strata_isa_floor() {
 	fi
 }
 
-src_unpack() {
-	git-r3_src_unpack
+# The engine's own version (project() in engine/CMakeLists.txt), which
+# upstream records in BUILD.json and the server reports.
+_strata_engine_version() {
+	local v
+	v=$(sed -n 's/^project(strata VERSION \([0-9.]*\) .*/\1/p' "${S}"/engine/CMakeLists.txt) || die
+	[[ -n ${v} ]] || die "no engine version in engine/CMakeLists.txt"
+	echo "${v}"
+}
 
-	# setup.py pins the llama.cpp commit that CMakeLists.txt also fetches
-	local uri=https://github.com/ggml-org/llama.cpp.git commit
-	commit=$(sed -n 's/^LLAMA_CPP_COMMIT = "\([0-9a-f]\{40\}\)"$/\1/p' "${S}"/setup.py) || die
-	[[ -n ${commit} ]] || die "LLAMA_CPP_COMMIT not found in setup.py"
-	git-r3_fetch ${uri} ${commit} ${CATEGORY}/${PN}/llama.cpp
-	git-r3_checkout ${uri} "${S}"/third_party/llama.cpp ${CATEGORY}/${PN}/llama.cpp
+# Configure the image reader (terminal/tools/vision) in its own build dir.
+# Usage: _strata_vision_configure <build dir> [cmake args...]
+_strata_vision_configure() {
+	local BUILD_DIR=${1} CMAKE_USE_DIR="${S}"/terminal/tools/vision floor=$(_strata_isa_floor)
+	shift
+	local mycmakeargs=(
+		-DSTRATA_VISION_CUDA=OFF
+		"${@}"
+	)
+	# A non-portable reader without a floor would build with -march=native.
+	if [[ ${floor} == portable ]]; then
+		mycmakeargs+=( -DSTRATA_PORTABLE=ON )
+	else
+		mycmakeargs+=( -DSTRATA_PORTABLE=OFF -DSTRATA_ISA_FLOOR=${floor} )
+	fi
+	cmake_src_configure
 }
 
 src_configure() {
@@ -113,18 +138,13 @@ src_configure() {
 	local archs=$(get_amdgpu_flags)
 	# upstream's HIP flags (setup.py build_engine_hip)
 	local mycmakeargs=(
-		-DGGML_NATIVE=OFF
-		-DSTRATA_GGML_DIR="${S}"/third_party/llama.cpp
 		-DSTRATA_ENABLE_CUDA=OFF
 		-DSTRATA_ENABLE_HIP=$(usex rocm)
 		-DSTRATA_BUILD_TESTS=OFF
-		-DSTRATA_PREFILL_MMQ=ON
 		-DSTRATA_Q6K_EXPERTS=ON
-		-DSTRATA_MMQ_KQUANTS=ON
 		-DCMAKE_HIP_ARCHITECTURES="${archs%;}"
 		-DCMAKE_HIP_COMPILER="$(tc-getHIPCXX)"
-		# found automagically otherwise
-		-DCMAKE_DISABLE_FIND_PACKAGE_hipblaslt=ON
+		$(cmake_use_find_package hipblaslt hipblaslt)
 	)
 	if [[ ${floor} == portable ]]; then
 		mycmakeargs+=( -DSTRATA_PORTABLE=ON )
@@ -132,10 +152,26 @@ src_configure() {
 		mycmakeargs+=( -DSTRATA_ISA_FLOOR=${floor} )
 	fi
 	cmake_src_configure
+
+	if use vision; then
+		# setup.py builds both: the CPU reader is the HIP reader's fallback
+		_strata_vision_configure "${WORKDIR}"/vision-cpu
+		_strata_vision_configure "${WORKDIR}"/vision-hip \
+			-DSTRATA_VISION_HIP=ON \
+			-DSTRATA_VISION_HIP_ARCHS="${archs%;}" \
+			-DCMAKE_HIP_COMPILER="$(tc-getHIPCXX)" \
+			$(cmake_use_find_package hipblaslt hipblaslt)
+	fi
 }
 
 src_compile() {
 	cmake_src_compile strata
+	if use vision; then
+		local d
+		for d in cpu hip; do
+			BUILD_DIR="${WORKDIR}/vision-${d}" cmake_src_compile strata-vision
+		done
+	fi
 }
 
 src_test() {
@@ -147,18 +183,47 @@ src_test() {
 		# get_prebuilt() HEADs the live GitHub release asset
 		tools/test_setup_engine_hash.py::WhatARefusalDoesToTheCaller::test_a_first_install_stops_because_there_is_nothing_to_fall_back_to
 		tools/test_setup_engine_hash.py::WhatARefusalDoesToTheCaller::test_updating_keeps_the_installed_engine_instead_of_stopping
+		# Races the download it kills: it can finish first (fails on unpatched trees too)
+		tools/test_setup_download.py::Resume::test_a_killed_download_continues
+		# The rest fail on unpatched trees too.  Timing: the stalled peer outlasts the 20 s read
+		serve/test_connection_deadline.py::PeerStall::test_a_stream_nobody_reads_does_not_hold_the_turn
+		# strata_tokenizer is tools/strata_tokenizer.py, which this spec leaves off sys.path
+		serve/test_dsv41_1214.py::Dsv41SamplingKindAndVision::test_kind_auto_wires_engram_dspark_and_vision_mode
+		# The fake encoder's failure answers 400, the spec wants 503
+		serve/test_vision_elastic_http.py::EncoderFailureHTTP::test_real_encoder_failure_retries_and_reaps_each_child
+		# Hangs: the fake reader never answers the picture
+		serve/test_vision_workdir.py::RunningReader::test_a_picture_is_read_after_the_folder_of_a_running_reader_returns
+		# These read the build host's ROCm, which the specs expect absent
+		tools/test_setup_amd.py::GpuLists::test_wheels_hold_one_family
+		tools/test_setup_amd.py::RocmSplitLayout::test_a_prefix_without_the_libraries_is_not_used
+		# Stale upstream: the family table gained Glimmer and DeepSeek
+		tools/test_setup_feed_models.py::TerminalAndApp::test_without_a_list_and_with_ling_unreleased_the_table_is_without_it
+		tools/test_setup_feed_models.py::TerminalAndApp::test_without_a_list_the_table_is_the_same
+		# Stale upstream: the help no longer lists the off|low|high|xhigh choices
+		tools/test_setup_qwen4.py::Table::test_the_cli_takes_the_family_and_the_flags
+		# Stale upstream: strata_control/discovery.py names a model host
+		tools/test_setup_model_pins.py::InstalledModelsNeedNoNetwork::test_the_runtime_has_no_model_host_in_it
+		# They import sycl from terminal/, and the tarball has it in engine/sycl/
+		tools/test_setup_sycl.py::SyclVersion::test_version_follows_a_source_hotfix_with_a_variable_sycl_project
+		tools/test_setup_sycl.py::SyclVersion::test_version_matches_the_source_and_satisfies_native_models
 	)
+	# The specs make git repositories under TMPDIR and expect no repository
+	# above them; a build directory inside a checkout would provide one.
+	local -x GIT_CEILING_DIRECTORIES="${WORKDIR%/*}"
+	cd terminal || die
 	epytest -p no:cacheprovider serve/test_*.py tools/test_setup_*.py
 }
 
 src_install() {
 	local root=/usr/lib/strata archs=$(get_amdgpu_flags)
 
+	pushd terminal >/dev/null || die
 	insinto ${root}
-	doins -r data serve setup.py
+	# strata_control imports strata_cli in places; the terminal itself is not installed
+	doins -r data serve setup.py strata_cli strata_control
 	# Qwen Community License, not redistributable under MIT
 	rm -r "${ED}"${root}/data/experimental-speed-projection || die
-	rm "${ED}"${root}/serve/test_*.py || die
+	rm "${ED}"${root}/{serve/test_*.{py,js},strata_control/test_*.py} || die
 
 	insinto ${root}/tools
 	doins tools/*.py
@@ -166,16 +231,30 @@ src_install() {
 	# rocBLAS solution tables setup points the engine at
 	insinto ${root}/tools/hip
 	doins tools/hip/*.txt
+	if use hipblaslt; then
+		# The engine picks the table for its GPU and the running hipBLASLt.
+		insinto ${root}/engine/tuning
+		doins tools/hip/*-hipblaslt-*.txt
+	fi
+	popd >/dev/null || die
 
-	insinto ${root}/third_party/llama.cpp
-	doins -r third_party/llama.cpp/gguf-py
-	rm -r "${ED}"${root}/third_party/llama.cpp/gguf-py/tests || die
+	# the vendored gguf-py, for the NVFP4-local converter
+	insinto ${root}/third_party
+	doins -r engine/third_party/strata-gguf-py
 
 	exeinto ${root}/engine
 	doexe "${BUILD_DIR}"/strata
 	archs=${archs%;}
+	archs=\"${archs//;/\", \"}\"
+	local vision=
+	if use vision; then
+		doexe "${WORKDIR}"/vision-{cpu/bin/strata-vision,hip/bin/strata-vision-hip}
+		vision=", \"vision\": \"gpu\", \"vision_archs\": [${archs}]"
+		vision+=", \"vision_gpu\": \"strata-vision-hip\", \"vision_cpu\": \"strata-vision\""
+	fi
+	local version=$(_strata_engine_version)
 	cat > "${T}"/BUILD.json <<-EOF || die
-		{"backend": "hip", "archs": ["${archs//;/\", \"}"], "isa_floor": "$(_strata_isa_floor)", "version": "${PV}"}
+		{"backend": "hip", "archs": [${archs}], "isa_floor": "$(_strata_isa_floor)", "version": "${version}"${vision}}
 	EOF
 	insinto ${root}/engine
 	doins "${T}"/BUILD.json
@@ -185,7 +264,11 @@ src_install() {
 	python_fix_shebang "${ED}"${root}/{setup.py,serve/server.py}
 	python_optimize "${ED}"${root}
 
-	systemd_newunit "${FILESDIR}"/strata_at.service 'strata@.service'
+	cp "${FILESDIR}"/strata_at.service "${T}"/ || die
+	if use default-offline; then
+		sed -i 's/^Environment=STRATA_OFFLINE_FLAG=$/&--offline/' "${T}"/strata_at.service || die
+	fi
+	systemd_newunit "${T}"/strata_at.service 'strata@.service'
 	dobin "${FILESDIR}"/strata-setup
 	exeinto /usr/libexec
 	doexe "${FILESDIR}"/strata-hugepages

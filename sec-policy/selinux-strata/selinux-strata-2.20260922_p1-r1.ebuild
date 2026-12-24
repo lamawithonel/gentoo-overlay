@@ -12,16 +12,29 @@ DESCRIPTION="SELinux policy for sci-ml/strata"
 
 KEYWORDS="~amd64 ~arm64"
 
-# Bump in step with the base policy: strata.fc's /dev/kfd spec conflicts
-# with the one base 2.20260922 and hardened-refpolicy master add, so any
-# newer patch bundle may carry it.  Drop the spec once the base has it.
-RDEPEND="<sec-policy/selinux-base-policy-2.20260616_p2"
+# This version tracks base policy 2.20260922, which labels /dev/kfd
+# xserver_misc_device_t, so the patch drops the module's own hsa_device_t.
+POLICY_PATCH=( "${FILESDIR}"/${PN}-2.20260922-xserver-misc.patch )
 
 # semanage labels the server port in pkg_postinst and pkg_postrm.
 IDEPEND="sys-apps/selinux-python"
 
 pkg_postinst() {
 	selinux-policy-2_pkg_postinst
+
+	# On an upgrade from an older base, the base merges first while the
+	# older strata module still labels /dev/kfd, so the base's load and
+	# the eclass's full reload both fail.  The eclass then loads only this
+	# module, which leaves the old base in the store.  Reload every module
+	# of each store (EAPI 8 picks them by USE, not POLICY_TYPES).
+	local root_opts=() store
+	[[ -n ${ROOT} ]] && root_opts=( -p "${ROOT}" -n )
+	for store in targeted strict mcs mls; do
+		use selinux_policy_types_${store} || continue
+		semodule "${root_opts[@]}" -s ${store} \
+			-i "${ROOT}"/usr/share/selinux/${store}/*.pp \
+			|| ewarn "Failed to reload the ${store} store.  Run: semodule -s ${store} -i /usr/share/selinux/${store}/*.pp"
+	done
 
 	# semanage has no ROOT option and would edit the build host's store.
 	if [[ -n ${ROOT} ]]; then
@@ -33,13 +46,12 @@ pkg_postinst() {
 	# acct-user/strata owns /var/lib/strata and may merge before this
 	# module, and the eclass relabels only packages that depend on it.
 	[[ -d ${EROOT}/var/lib/strata ]] && restorecon -R "${EROOT}"/var/lib/strata
-	# udev labels /dev/kfd only when it creates the node at boot.
+	# udev labels /dev/kfd when it creates the node at boot, so the node
+	# keeps the hsa_device_t label an older strata module gave it.
 	[[ -c /dev/kfd ]] && restorecon /dev/kfd
 
-	# Label every store the eclass loads the module into (EAPI 8 picks
-	# them by USE, not POLICY_TYPES).  -m covers a port that already
-	# carries a local label.
-	local store
+	# Label every store the eclass loads the module into.  -m covers a
+	# port that already carries a local label.
 	for store in targeted strict mcs mls; do
 		use selinux_policy_types_${store} || continue
 		semanage port -S ${store} -a -t strata_port_t -p tcp 8095 2>/dev/null \
@@ -61,10 +73,4 @@ pkg_postrm() {
 	fi
 
 	selinux-policy-2_pkg_postrm
-
-	# Without the module, hsa_device_t is undefined and /dev/kfd reads
-	# as unlabeled_t until it is relabeled.
-	if [[ -z ${ROOT} && -z ${REPLACED_BY_VERSION} && -c /dev/kfd ]]; then
-		restorecon /dev/kfd
-	fi
 }
