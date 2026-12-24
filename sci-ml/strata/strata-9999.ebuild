@@ -19,8 +19,9 @@ EGIT_REPO_URI="https://github.com/Niko1221/Strata.git"
 # The engine (C++/HIP) is engine/; the server and setup are terminal/.
 CMAKE_USE_DIR="${S}/engine"
 
-# OFL-1.1: the web UI's font
-LICENSE="MIT OFL-1.1"
+# OFL-1.1: the web UI's font.  BSD: the zstd decoder in engine/third_party/zstd-dec, which
+# the Inkling-2-Mini engine always links.
+LICENSE="MIT OFL-1.1 inkling? ( BSD )"
 SLOT="0"
 KEYWORDS=""
 
@@ -34,12 +35,16 @@ ROCM_USEDEP=${ROCM_USEDEP%,}
 # 10.1; the engine calls it only with a tuning table, and upstream ships
 # none for those three archs.
 HIPBLASLT_USEDEP="amdgpu_targets_gfx1100(-)?,amdgpu_targets_gfx1101(-)?,amdgpu_targets_gfx1151(-)?,amdgpu_targets_gfx1200(-)?,amdgpu_targets_gfx1201(-)?"
+# Engine programs of their own: flag <name> installs /usr/lib/strata/engine/strata-<name>,
+# which setup runs for that model when engine/BUILD.json lists it in "engines".
+STRATA_ENGINES=( inkling )
 
 IUSE="
 	${AMDGPU_OFFICIAL[*]/#/+amdgpu_targets_} ${AMDGPU_UNOFFICIAL[*]/#/amdgpu_targets_}
 	cpu_flags_x86_avx cpu_flags_x86_avx2 cpu_flags_x86_bmi2 cpu_flags_x86_f16c
 	cpu_flags_x86_fma3 cpu_flags_x86_popcnt cpu_flags_x86_sse4_2
 	default-offline hipblaslt +rocm selinux test vision
+	${STRATA_ENGINES[*]}
 "
 # The engine's lowest CPU floor (STRATA_ISA_FLOOR=none) is SSE4.2 + POPCNT.
 REQUIRED_USE="
@@ -70,6 +75,18 @@ DEPEND="
 		hipblaslt? ( sci-libs/hipBLASLt:=[${HIPBLASLT_USEDEP}] )
 	)
 "
+# The r2 revisions of both policy versions are the first to label the engine programs.
+SELINUX_ENGINES_RDEPEND="
+	selinux? (
+		|| (
+			>=sec-policy/selinux-strata-2.20260922_p1-r2
+			(
+				>=sec-policy/selinux-strata-2.20260616_p1-r2
+				<sec-policy/selinux-strata-2.20260922_p1
+			)
+		)
+	)
+"
 RDEPEND="
 	${DEPEND}
 	${PYTHON_DEPS}
@@ -78,6 +95,7 @@ RDEPEND="
 	acct-user/strata
 	sci-ml/huggingface_hub
 	selinux? ( >=sec-policy/selinux-strata-2.20260616_p1-r1 )
+	inkling? ( ${SELINUX_ENGINES_RDEPEND} )
 "
 BDEPEND="
 	${PYTHON_DEPS}
@@ -133,6 +151,31 @@ _strata_vision_configure() {
 	cmake_src_configure
 }
 
+# Where the build leaves the engine program strata-<name>.
+# Usage: _strata_engine_program <name>
+_strata_engine_program() {
+	case ${1} in
+		inkling) echo "${BUILD_DIR}"/src/inkling2/strata-inkling ;;
+		*) die "no engine program named strata-${1}" ;;
+	esac
+}
+
+# Inkling-2-Mini's CMake links OpenMP only when it finds it; the flag requires it.
+_strata_check_openmp() {
+	if [[ ${MERGE_TYPE} != binary ]] && use inkling; then
+		tc-check-openmp
+	fi
+}
+
+pkg_pretend() {
+	_strata_check_openmp
+}
+
+pkg_setup() {
+	_strata_check_openmp
+	python-single-r1_pkg_setup
+}
+
 src_configure() {
 	local floor=$(_strata_isa_floor)
 	local archs=$(get_amdgpu_flags)
@@ -145,6 +188,10 @@ src_configure() {
 		-DCMAKE_HIP_ARCHITECTURES="${archs%;}"
 		-DCMAKE_HIP_COMPILER="$(tc-getHIPCXX)"
 		$(cmake_use_find_package hipblaslt hipblaslt)
+		# engine programs in this tree; upstream turns Inkling-2-Mini on by default
+		-DSTRATA_BUILD_INKLING=$(usex inkling)
+		-DSTRATA_BUILD_INKLING2=$(usex inkling)
+		$(usev inkling -DCMAKE_REQUIRE_FIND_PACKAGE_OpenMP=ON)
 	)
 	if [[ ${floor} == portable ]]; then
 		mycmakeargs+=( -DSTRATA_PORTABLE=ON )
@@ -165,7 +212,7 @@ src_configure() {
 }
 
 src_compile() {
-	cmake_src_compile strata
+	cmake_src_compile strata $(usev inkling strata-inkling)
 	if use vision; then
 		local d
 		for d in cpu hip; do
@@ -256,6 +303,14 @@ src_install() {
 
 	exeinto ${root}/engine
 	doexe "${BUILD_DIR}"/strata
+	local engine engines=
+	for engine in "${STRATA_ENGINES[@]}"; do
+		if use ${engine}; then
+			doexe "$(_strata_engine_program ${engine})"
+			engines+=", \"strata-${engine}\""
+		fi
+	done
+	engines=", \"engines\": [${engines#, }]"
 	archs=${archs%;}
 	archs=\"${archs//;/\", \"}\"
 	local vision=
@@ -264,9 +319,9 @@ src_install() {
 		vision=", \"vision\": \"gpu\", \"vision_archs\": [${archs}]"
 		vision+=", \"vision_gpu\": \"strata-vision-hip\", \"vision_cpu\": \"strata-vision\""
 	fi
-	local version=$(_strata_engine_version)
+	local floor=$(_strata_isa_floor) version=$(_strata_engine_version)
 	cat > "${T}"/BUILD.json <<-EOF || die
-		{"backend": "hip", "archs": [${archs}], "isa_floor": "$(_strata_isa_floor)", "version": "${version}"${vision}}
+		{"backend": "hip", "archs": [${archs}], "isa_floor": "${floor}", "version": "${version}"${engines}${vision}}
 	EOF
 	insinto ${root}/engine
 	doins "${T}"/BUILD.json

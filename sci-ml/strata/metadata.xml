@@ -10,6 +10,7 @@
 		<flag name="hipblaslt">Use <pkg>sci-libs/hipBLASLt</pkg> and upstream's tuning tables for prompt processing (on by default on gfx11 cards and on a Radeon AI PRO R9700; STRATA_HIPBLASLT_TABLE=on enables it on other gfx12 cards)</flag>
 		<flag name="vision">Build the image readers (CPU and HIP) so models can read pictures</flag>
 		<flag name="rocm">Build the inference engine for AMD GPUs with HIP (<pkg>dev-util/hip</pkg>)</flag>
+		<flag name="inkling">Build strata-inkling, the engine program for Inkling-2-Mini models (needs a compiler with OpenMP); untested with a model</flag>
 	</use>
 	<upstream>
 		<remote-id type="github">Niko1221/Strata</remote-id>
