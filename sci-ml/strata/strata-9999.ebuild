@@ -37,7 +37,7 @@ ROCM_USEDEP=${ROCM_USEDEP%,}
 HIPBLASLT_USEDEP="amdgpu_targets_gfx1100(-)?,amdgpu_targets_gfx1101(-)?,amdgpu_targets_gfx1151(-)?,amdgpu_targets_gfx1200(-)?,amdgpu_targets_gfx1201(-)?"
 # Engine programs of their own: flag <name> installs /usr/lib/strata/engine/strata-<name>,
 # which setup runs for that model when engine/BUILD.json lists it in "engines".
-STRATA_ENGINES=( inkling )
+STRATA_ENGINES=( glimmer inkling )
 
 IUSE="
 	${AMDGPU_OFFICIAL[*]/#/+amdgpu_targets_} ${AMDGPU_UNOFFICIAL[*]/#/amdgpu_targets_}
@@ -95,6 +95,7 @@ RDEPEND="
 	acct-user/strata
 	sci-ml/huggingface_hub
 	selinux? ( >=sec-policy/selinux-strata-2.20260616_p1-r1 )
+	glimmer? ( ${SELINUX_ENGINES_RDEPEND} )
 	inkling? ( ${SELINUX_ENGINES_RDEPEND} )
 "
 BDEPEND="
@@ -151,10 +152,23 @@ _strata_vision_configure() {
 	cmake_src_configure
 }
 
+# Configure an engine program whose CMake root is engine/<root> in ${WORKDIR}/engine-<name>.
+# Usage: _strata_engine_configure <name> <root> [cmake args...]
+_strata_engine_configure() {
+	local BUILD_DIR="${WORKDIR}"/engine-${1} CMAKE_USE_DIR="${S}"/engine/${2}
+	shift 2
+	local mycmakeargs=(
+		-DCMAKE_HIP_COMPILER="$(tc-getHIPCXX)"
+		"${@}"
+	)
+	cmake_src_configure
+}
+
 # Where the build leaves the engine program strata-<name>.
 # Usage: _strata_engine_program <name>
 _strata_engine_program() {
 	case ${1} in
+		glimmer) echo "${WORKDIR}"/engine-${1}/strata-${1} ;;
 		inkling) echo "${BUILD_DIR}"/src/inkling2/strata-inkling ;;
 		*) die "no engine program named strata-${1}" ;;
 	esac
@@ -200,6 +214,16 @@ src_configure() {
 	fi
 	cmake_src_configure
 
+	# The standalone engine roots.  Glimmer has no STRATA_ISA_FLOOR: its base files build for
+	# SSE4.2, and it picks its AVX2 and AVX-512 files at run time.
+	if use glimmer; then
+		_strata_engine_configure glimmer src/glimmer \
+			-DSTRATA_ENABLE_HIP=ON \
+			-DSTRATA_ENABLE_CUDA=OFF \
+			-DSTRATA_BUILD_TESTS=OFF \
+			-DCMAKE_HIP_ARCHITECTURES="${archs%;}"
+	fi
+
 	if use vision; then
 		# setup.py builds both: the CPU reader is the HIP reader's fallback
 		_strata_vision_configure "${WORKDIR}"/vision-cpu
@@ -213,6 +237,9 @@ src_configure() {
 
 src_compile() {
 	cmake_src_compile strata $(usev inkling strata-inkling)
+	if use glimmer; then
+		BUILD_DIR="${WORKDIR}"/engine-glimmer cmake_src_compile strata-glimmer
+	fi
 	if use vision; then
 		local d
 		for d in cpu hip; do
