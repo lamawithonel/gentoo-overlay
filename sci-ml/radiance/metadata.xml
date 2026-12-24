@@ -6,6 +6,7 @@
 		<name>Lucas Yamanishi</name>
 	</maintainer>
 	<use>
+		<flag name="default-offline">Keep the server from downloading models by default: it serves local files and complete earlier downloads, and a drop-in reverses this</flag>
 		<flag name="ffmpeg">Decode pictures, video, and audio in requests, and encode generated pictures and video.  Without it, by reading the source and not by a run, an image request runs the whole generation and then fails with HTTP 500, a video job fails, and /v1/models still lists both capabilities</flag>
 		<flag name="glide">Serve fastino's GLiDE decision models, with code under the Fastino Community License (Fastino-Community)</flag>
 		<flag name="kbench">Install rad-kbench and the kernel self-tests, which check GPU kernels against recorded results (about 110 MB of recordings)</flag>

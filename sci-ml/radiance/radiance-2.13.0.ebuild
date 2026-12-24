@@ -7,7 +7,8 @@ PYTHON_COMPAT=( python3_{12..15} )
 # AMDGPU_TARGETS is limited to the targets in AMDGPU_FLAGS below.
 ROCM_SKIP_GLOBALS=1
 
-inherit check-reqs cmake flag-o-matic multiprocessing python-any-r1 rocm toolchain-funcs
+inherit check-reqs cmake flag-o-matic multiprocessing python-any-r1 rocm systemd
+inherit tmpfiles toolchain-funcs
 
 DESCRIPTION="Inference server for language, image, audio, and video models on AMD GPUs"
 HOMEPAGE="https://git.radiance.stilldeadco.de/radiance/radiance-ro"
@@ -42,7 +43,7 @@ AMDGPU_FLAGS=(
 IUSE="
 	${AMDGPU_DEFAULT_ON[*]/#/+amdgpu_targets_}
 	${AMDGPU_DEFAULT_OFF[*]/#/amdgpu_targets_}
-	+ffmpeg glide kbench liquid-d1 test
+	default-offline +ffmpeg glide kbench liquid-d1 test
 "
 REQUIRED_USE="|| ( ${AMDGPU_FLAGS[*]} )"
 # Only src_test reads it: two upstream test cases fail without AVX2.
@@ -67,8 +68,11 @@ DEPEND="
 # curl and jq: hfget.sh, which downloads models
 RDEPEND="
 	${COMMON_DEPEND}
+	acct-group/radiance
+	acct-user/radiance
 	app-misc/jq
 	net-misc/curl
+	virtual/tmpfiles
 "
 BDEPEND="
 	ffmpeg? ( virtual/pkgconfig )
@@ -212,6 +216,26 @@ src_install() {
 		rm "${ED}"/usr/share/radiance/data/recipes/d1-3b-iq8r.recipe || die
 	fi
 
+	# rad-tune writes its results beside the plugins, where the server looks.
+	dosym -r /var/lib/radiance/tune ${home}/tune
+
+	cp "${FILESDIR}"/radiance.service "${T}"/ || die
+	if use default-offline; then
+		sed -i 's/^Environment=RADIANCE_OFFLINE=$/&1/' "${T}"/radiance.service || die
+	fi
+	systemd_dounit "${T}"/radiance.service
+	newtmpfiles "${FILESDIR}"/radiance.tmpfiles radiance.conf
+	insinto /etc/radiance
+	# The configuration may hold an API key; pkg_preinst lets the server read it.
+	insopts -m0640
+	doins "${FILESDIR}"/radiance.yaml
+	insopts -m0600
+	doins "${FILESDIR}"/radiance.env
+
+	docinto examples
+	dodoc "${FILESDIR}"/dropins/*.conf
+	docompress -x /usr/share/doc/${PF}/examples
+	docinto .
 	dodoc README.md docs/*.md
 	# Upstream installs the other bundled licenses here, but not these three:
 	# rapidyaml, and debugbreak and fast_float, which ryml.hpp embeds.
@@ -224,4 +248,22 @@ src_install() {
 	docinto third_party
 	newdoc vendor/rapidyaml/LICENSE.txt rapidyaml.LICENSE
 	dodoc "${T}"/{debugbreak,fast_float}.LICENSE
+}
+
+pkg_preinst() {
+	# Not in src_install, which has no need of the account.
+	fowners root:radiance /etc/radiance/radiance.yaml
+}
+
+pkg_postinst() {
+	tmpfiles_process radiance.conf
+
+	elog "To serve a model, name it in ${EROOT}/etc/radiance/radiance.yaml, check"
+	elog "the file, and start the service:"
+	elog
+	elog "  radiance --config /etc/radiance/radiance.yaml --check"
+	elog "  systemctl enable --now radiance.service"
+	elog
+	elog "radiance.service does not start before the file names a model.  It listens"
+	elog "on 127.0.0.1:8000 unless the file says otherwise."
 }

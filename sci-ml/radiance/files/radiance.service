@@ -1,0 +1,81 @@
+[Unit]
+Description=Radiance inference server
+Documentation=https://git.radiance.stilldeadco.de/radiance/radiance-ro
+After=network-online.target
+Wants=network-online.target
+# A load that can never work ends the server with status 1 every time.  These
+# end the restarts after ten starts in two hours, which is reached when each
+# start takes less than about 12 minutes to fail.  Starts by hand count too;
+# "systemctl reset-failed radiance.service" clears the count.
+StartLimitIntervalSec=2h
+StartLimitBurst=10
+
+[Service]
+Type=exec
+User=radiance
+Group=radiance
+SupplementaryGroups=render video
+Environment=HOME=%S/radiance XDG_CACHE_HOME=%S/radiance/cache
+# HIP's own defaults cap how much of a card one process may allocate.
+Environment=GPU_MAX_ALLOC_PERCENT=100 GPU_MAX_HEAP_SIZE=100
+# Any value keeps the server from downloading models; the offline.conf and
+# online.conf drop-ins set it.
+Environment=RADIANCE_OFFLINE=
+EnvironmentFile=-/etc/radiance/radiance.env
+# No ExecStartPre= with --check: the server makes the same checks first and
+# exits with 2, and RestartPreventExitStatus= looks only at the main process.
+ExecStart=/usr/bin/radiance --config /etc/radiance/radiance.yaml
+ExecReload=kill -HUP $MAINPID
+WorkingDirectory=%S/radiance
+StateDirectory=radiance
+StateDirectoryMode=0750
+UMask=0027
+# The server page-locks model data in RAM.
+LimitMEMLOCK=infinity
+# SIGTERM lets requests finish for drain-timeout (30 s by default) and then
+# writes the prefix cache, if one is configured.  The whole control group gets
+# SIGTERM, so a model download (hfget.sh and curl) ends with the server; the
+# server waits for it while it loads a model, and would otherwise run on until
+# the download ends or TimeoutStopSec expires.  The only other program that the
+# server can start, the PDF reader rad-pdf, is not in this package.
+KillMode=control-group
+TimeoutStopSec=120
+# The server ends itself with status 70 after a fatal error, such as a GPU that
+# stops responding.
+Restart=on-failure
+RestartSec=5
+# 2: the configuration is wrong, or it asks for cards that are not usable at
+# that moment.  A restart changes nothing in the first case.  In the second,
+# start the service again by hand once the cards are there.
+RestartPreventExitStatus=2
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RemoveIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# No PrivatePIDs=: the server finds its own video memory use by host PID.
+# No ProcSubset=pid: the server reads /proc/meminfo and /proc/cpuinfo.
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+# No PrivateDevices=: it would hide the GPU nodes allowed here.
+DevicePolicy=closed
+DeviceAllow=/dev/kfd rw
+DeviceAllow=char-drm rw
+# No MemoryDenyWriteExecute=: whether ROCm works with it on a card is untested.
+
+[Install]
+WantedBy=multi-user.target

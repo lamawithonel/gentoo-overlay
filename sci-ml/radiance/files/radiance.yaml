@@ -1,0 +1,26 @@
+# Configuration for radiance.service.  "radiance --help" lists every key, and
+# this command checks the file:
+#
+#   radiance --config /etc/radiance/radiance.yaml --check
+#
+# The server does not start until "models:" names at least one model.
+
+server:
+  # Set "::", "0.0.0.0", or a LAN address to serve other machines, and set a
+  # key then: without one, every client that reaches the port can use the
+  # models.
+  host: 127.0.0.1
+  port: 8000
+  # Reads the key from RADIANCE_API_KEY in /etc/radiance/radiance.env.
+  #api-key-env: RADIANCE_API_KEY
+  # Where a model that names a Hugging Face repository is downloaded to.
+  download-dir: /var/lib/radiance/huggingface
+
+models:
+  # The name is the model ID that clients send.  "model:" takes a .rad file, a
+  # checkpoint directory, or a Hugging Face repository.  The package does not
+  # create /var/lib/radiance/models; make it before you put a file there.
+  #minicpm5-2b:
+  #  model: StillDeadcode/minicpm5-2b-iq8r
+  #my-model:
+  #  model: /var/lib/radiance/models/my-model.rad
