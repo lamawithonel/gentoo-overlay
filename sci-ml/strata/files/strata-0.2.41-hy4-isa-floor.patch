@@ -1,0 +1,19 @@
+Hy4-Flash: leave out the forced -mavx2 -mfma -mf16c on hy4_cpu_experts.cpp when STRATA_ISA_FLOOR is set.
+
+The root build gives hy4_cpu_experts.cpp those flags on every x86 GCC or Clang build.  The file selects its kernels
+at run time (CPUID and XGETBV) and compiles its AVX2 kernels inside HY4_PUSH_AVX2 / HY4_PUSH_AVX2_VNNI target
+pragmas, so on an older-CPU build (STRATA_ISA_FLOOR=avx or none) the TU-wide flags only let the compiler put AVX2
+code in the fallback and dispatch code.  A text scan finds no AVX2 or F16C intrinsic outside those regions apart from
+an MSVC-only helper.  Tested: with this patch, strata-hy4 built through Portage (HIP, gfx1100) and its --version ran
+on a CPU with AVX and no AVX2.  No model has run, so CPU dispatch under load is untested.  Not sent upstream.
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -1345,7 +1345,7 @@
+     if(MSVC)
+       set_source_files_properties(src/hy4flash/run/hy4_cpu_experts.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+       set_source_files_properties(src/hy4flash/run/hy4_cpu_k512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+-    else()
++    elseif(NOT STRATA_ISA_FLOOR)   # an older-CPU build leaves the AVX2 kernels to their HY4_PUSH_AVX2 target pragmas
+       set_source_files_properties(src/hy4flash/run/hy4_cpu_experts.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+     endif()
+   endif()

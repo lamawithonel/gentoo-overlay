@@ -38,7 +38,7 @@ ROCM_USEDEP=${ROCM_USEDEP%,}
 HIPBLASLT_USEDEP="amdgpu_targets_gfx1100(-)?,amdgpu_targets_gfx1101(-)?,amdgpu_targets_gfx1151(-)?,amdgpu_targets_gfx1200(-)?,amdgpu_targets_gfx1201(-)?"
 # Engine programs of their own: flag <name> installs /usr/lib/strata/engine/strata-<name>,
 # which setup runs for that model when engine/BUILD.json lists it in "engines".
-STRATA_ENGINES=( dsv41 glimmer inkling nemochonk )
+STRATA_ENGINES=( dsv41 glimmer hy4 inkling nemochonk )
 
 IUSE="
 	${AMDGPU_OFFICIAL[*]/#/+amdgpu_targets_} ${AMDGPU_UNOFFICIAL[*]/#/amdgpu_targets_}
@@ -75,6 +75,7 @@ DEPEND="
 		sci-libs/rocBLAS:=[${ROCM_USEDEP}]
 		hipblaslt? ( sci-libs/hipBLASLt:=[${HIPBLASLT_USEDEP}] )
 	)
+	hy4? ( app-arch/zstd:= )
 "
 # The r2 revisions of both policy versions are the first to label the engine programs.
 SELINUX_ENGINES_RDEPEND="
@@ -98,6 +99,7 @@ RDEPEND="
 	selinux? ( >=sec-policy/selinux-strata-2.20260616_p1-r1 )
 	dsv41? ( ${SELINUX_ENGINES_RDEPEND} )
 	glimmer? ( ${SELINUX_ENGINES_RDEPEND} )
+	hy4? ( ${SELINUX_ENGINES_RDEPEND} )
 	inkling? ( ${SELINUX_ENGINES_RDEPEND} )
 	nemochonk? ( ${SELINUX_ENGINES_RDEPEND} )
 "
@@ -112,6 +114,7 @@ BDEPEND="
 PATCHES=(
 	"${FILESDIR}"/${PN}-0.2.41-packaged-mode.patch
 	"${FILESDIR}"/${PN}-0.2.41-clang23-wmma-bf16.patch
+	"${FILESDIR}"/${PN}-0.2.41-hy4-isa-floor.patch
 )
 
 EPYTEST_PLUGINS=()
@@ -171,7 +174,7 @@ _strata_engine_configure() {
 # Usage: _strata_engine_program <name>
 _strata_engine_program() {
 	case ${1} in
-		dsv41) echo "${BUILD_DIR}"/strata-${1} ;;
+		dsv41|hy4) echo "${BUILD_DIR}"/strata-${1} ;;
 		glimmer|nemochonk) echo "${WORKDIR}"/engine-${1}/strata-${1} ;;
 		inkling) echo "${BUILD_DIR}"/src/inkling2/strata-inkling ;;
 		*) die "no engine program named strata-${1}" ;;
@@ -211,6 +214,7 @@ src_configure() {
 		-DSTRATA_BUILD_INKLING2=$(usex inkling)
 		$(usev inkling -DCMAKE_REQUIRE_FIND_PACKAGE_OpenMP=ON)
 		-DSTRATA_BUILD_DSV41=$(usex dsv41)
+		-DSTRATA_BUILD_HY4=$(usex hy4)
 	)
 	if [[ ${floor} == portable ]]; then
 		mycmakeargs+=( -DSTRATA_PORTABLE=ON )
@@ -246,7 +250,8 @@ src_configure() {
 }
 
 src_compile() {
-	cmake_src_compile strata $(usev dsv41 strata-dsv41) $(usev inkling strata-inkling)
+	cmake_src_compile strata $(usev dsv41 strata-dsv41) $(usev hy4 strata-hy4) \
+		$(usev inkling strata-inkling)
 	if use glimmer; then
 		BUILD_DIR="${WORKDIR}"/engine-glimmer cmake_src_compile strata-glimmer
 	fi
