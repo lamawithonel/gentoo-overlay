@@ -43,7 +43,7 @@ AMDGPU_FLAGS=(
 IUSE="
 	${AMDGPU_DEFAULT_ON[*]/#/+amdgpu_targets_}
 	${AMDGPU_DEFAULT_OFF[*]/#/amdgpu_targets_}
-	default-offline +ffmpeg glide kbench liquid-d1 test
+	default-offline +ffmpeg glide kbench liquid-d1 selinux test
 "
 REQUIRED_USE="|| ( ${AMDGPU_FLAGS[*]} )"
 # Only src_test reads it: two upstream test cases fail without AVX2.
@@ -73,6 +73,7 @@ RDEPEND="
 	app-misc/jq
 	net-misc/curl
 	virtual/tmpfiles
+	selinux? ( >=sec-policy/selinux-radiance-2.20260922_p1 )
 "
 BDEPEND="
 	ffmpeg? ( virtual/pkgconfig )

@@ -216,3 +216,23 @@ plugins, so run it as the service's user while the service is stopped:
 `AMDGPU_TARGETS` to build them.  2.13.0 has built with Clang 23 for
 `gfx1100` alone, for `gfx1201` alone, and for all nine targets together.
 No kernel has run on a card.  Upstream has kernels for more cards.
+
+## SELinux
+
+With `USE=selinux`, `sec-policy/selinux-radiance` runs the server in
+`radiance_t`.  The domain is permissive for now: SELinux logs what the
+policy would deny, and blocks nothing.  It needs base policy 2.20260922
+or later.
+
+- Once the domain enforces, downloads need
+  `setsebool -P radiance_download on`.
+- Port 8000 carries the base policy's `soundd_port_t` label, which the
+  server may bind.  The policy lets it bind no other port.
+- A data directory outside `/var/lib/radiance` needs the label of that
+  one:
+
+      semanage fcontext -a -t radiance_var_lib_t '/srv/radiance(/.*)?'
+      restorecon -Rv /srv/radiance
+
+- A bind mount keeps the labels of the files it shows, and the policy
+  does not cover those of a home directory.
