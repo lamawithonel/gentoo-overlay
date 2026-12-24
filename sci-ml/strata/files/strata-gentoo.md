@@ -191,9 +191,15 @@ enforced.  Base policy 2.20260922 and later label `/dev/kfd`, the ROCm
 compute node, as `xserver_misc_device_t`, which `strata_t` may open.
 Older base policies leave it `device_t`, so `selinux-strata` versions
 for them label it `hsa_device_t` (the type Fedora uses) themselves.
-There, unconfined users keep ROCm access, but confined user domains
-such as `staff_t` and `user_t` lose it.  Two labels for one path fail
-the policy load, so those versions block newer base policies.  Upgrade
+There `unconfined_t` reaches `/dev/kfd`, but no rule in the base policy
+or `selinux-strata` lets a confined user domain such as `staff_t` or
+`user_t` open `hsa_device_t` or `device_t`.  On 2.20260922 those
+domains may open `/dev/kfd` as `xserver_misc_device_t` through the
+xserver module (`sec-policy/selinux-xserver`), which the base policy
+does not include.  That module also gives them `/dev/dri`, but only
+with its `xserver_allow_dri` boolean, which is off by default.  Two
+labels for one path fail the policy load, so the `selinux-strata`
+versions for the older bases block newer base policies.  Upgrade
 `selinux-base-policy` and `selinux-strata` in one `emerge`.  The new
 base merges first and its load fails while the older strata module
 still labels `/dev/kfd`; the newer `selinux-strata` then reloads every
