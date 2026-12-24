@@ -4,7 +4,9 @@ Opt-in: STRATA_STATE_DIR=<writable folder> turns it on; unset, both behave as v0
 setup.py: STATE_DIR is home() (upstream's seam for where an install writes), so configs, settings.json and the
 default data folder (STATE_DIR/data) go there; no scan for other Strata folders, no pip, no engine or reader download
 or compile (engine/strata, its readers and engine/BUILD.json, with a rebuild hint on a GPU or CPU mismatch), no run
-script, no log file, port 8095 for a new install.
+script, no log file, port 8095 for a new install.  A run that ends with exit code 0 prints
+`systemctl enable --now strata@<tag>.service` for each run config it wrote in /var/lib/strata, which strata@.service reads
+(the --update refresh's child included: in packaged mode it runs with --output jsonl, and its "done" event names its file).
 Models on an engine program of their own (DeepSeek-V4.1, Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air, NemoChonk, Qwen4,
 Muse-Glimmer) and feed models of their own shape stop setup: the package builds only the Strata engine, and setup never
 fetches another (upstream's setup gets them through its signed feed; the named families' source is in engine/src/).
@@ -283,7 +285,79 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      return dest, []
  
  
-@@ -10278,6 +10298,8 @@
+@@ -8275,6 +8295,34 @@
+     _RUN_CONFIGS.append(Path(path))
+ 
+ 
++# Packaged mode: the characters systemd.unit(5) allows in a unit name (ASCII letters, digits, ":", "-", "_", ".", "\"),
++# less the backslash, which a shell takes as an escape.  None of the others needs quoting in a shell.
++UNIT_INSTANCE = re.compile(r"[A-Za-z0-9:_.-]+")
++# Packaged mode: the package's strata@.service reads --config %S/strata/strata-%i.json, and %S is /var/lib for a system unit.
++UNIT_STATE_DIR = Path("/var/lib/strata")
++
++
++def enable_lines(code: int | None) -> list[str]:
++    """Packaged mode, after a run that ended with exit code 0: `systemctl enable --now strata@<tag>.service` for each
++    distinct run config this run wrote in UNIT_STATE_DIR (_RUN_CONFIGS).  The package's strata@.service serves
++    /var/lib/strata/strata-%i.json only, so a STATE_DIR anywhere else prints nothing, and %i is the instance as the unit name spells it, so the tag goes in verbatim
++    (systemd-escape would turn its dashes into \\x2d and miss the file).  A tag no unit name can hold gets a note."""
++    if code or STATE_DIR != UNIT_STATE_DIR:
++        return []
++    lines = []
++    for path in dict.fromkeys(_RUN_CONFIGS):
++        if path.parent != UNIT_STATE_DIR or not path.name.startswith("strata-") or path.suffix != ".json":
++            continue
++        tag = path.name[len("strata-"):-len(".json")]
++        unit = f"strata@{tag}.service"
++        if UNIT_INSTANCE.fullmatch(tag) and len(unit) <= 255:
++            lines.append(f"systemctl enable --now {unit}")
++        else:
++            lines.append(f"  [!]  {path.name}: no unit name can hold its tag, so no strata@ unit serves it; rename it to "
++                         "strata-<tag>.json with a tag of letters, digits, ':', '_', '.' and '-' (at most 240)")
++    return lines
++
++
+ # #629: the run config's keys setup writes itself (and rewrites on every setup run); any other key is the user's - a
+ # "sampling" or "mcp_servers" block, "allowed_hosts", "cors_origins", "open_browser" - and is kept when setup runs again
+ # "args_written" (strata_control/user_args.py) is setup's own; "user_args" is not in SETUP_KEYS on purpose: carry_over keeps it,
+@@ -9432,6 +9480,18 @@
+ 
+ 
+ 
++def child_run_config(stdout: str | None) -> Path | None:
++    """Packaged mode: the run config a child `setup.py --output jsonl` wrote last, from its "done" event (None if none)."""
++    for line in reversed((stdout or "").splitlines()):
++        try:
++            ev = json.loads(line)
++        except ValueError:
++            continue
++        if isinstance(ev, dict) and ev.get("event") == "done":
++            return Path(ev["run_config"]) if isinstance(ev.get("run_config"), str) else None
++    return None
++
++
+ def refresh_untouched_config(cfg_path: Path, cfg: dict, a=None) -> bool:
+     """Re-plan an untouched stale run config with the current Strata defaults without downloading anything.
+     Runs ONLY when state_epoch.needs_auto_refresh(cfg) is True (stale epoch and args == args_written).
+@@ -9483,6 +9543,8 @@
+             cmd += ["--data-dir", str(a.data_dir)]
+         if getattr(a, "models_dir", None):
+             cmd += ["--models-dir", str(a.models_dir)]
++    if STATE_DIR:                                      # packaged mode: the child's "done" event names the run config it wrote
++        cmd += ["--output", "jsonl"]
+     env = {**os.environ, acquisition.ENV: "1"}
+     try:
+         res = subprocess.run(cmd, cwd=str(cfg_path.parent), env=env, capture_output=True, text=True, timeout=180)
+@@ -9490,6 +9552,8 @@
+         return False
+     if res.returncode != 0:
+         return False
++    if wrote := child_run_config(res.stdout):          # the child's file, for enable_lines: its tag comes from the choices, not cfg_path
++        _RUN_CONFIGS.append(wrote)
+     try:
+         updated = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+     except (OSError, ValueError):
+@@ -10278,6 +10342,8 @@
      older or newer generation, #128) or a new GPU in the PC otherwise stops the start with 'no kernel image'.  Such a
      card gets the engine compiled for all of them, before the start.  A Pascal / Volta card added to a model on the
      CUDA 13 engine moves the model to the experimental CUDA 12 engine (CUDA 13 has no code for it)."""
@@ -292,7 +366,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      if engine_component.is_reference(cfg.get("exe")):
          return cfg                                    # the server checks the installed component, not ROOT/engine
      tk = config_toolkit(cfg)
-@@ -10345,8 +10367,28 @@
+@@ -10345,8 +10411,28 @@
      return cfg
  
  
@@ -321,7 +395,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      serve = [sys.executable, str(ROOT / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg_path),
               "--port", str(port)] + (["--open"] if open_browser else [])
      home().mkdir(parents=True, exist_ok=True)           # #7012: the Terminal's install folder may not exist yet
-@@ -10788,9 +10830,45 @@
+@@ -10788,9 +10874,45 @@
      return llama, eng, meta, [], gpu, "none"
  
  
@@ -367,7 +441,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      if SHAPE_ENGINE.get("shape"):
          return shape_engine_step(a, gpu, vision, hip=hip, cuda_tk=cuda_tk)
      if CONTROL:
-@@ -11211,9 +11289,9 @@
+@@ -11211,9 +11333,9 @@
          if vram > 0:
              args += ["--expert-vram", f"{max(vram - 3.0 - a.vram_reserve_mib / 1024, 0):.1f}"]
          ok(f"VRAM kept free for other programs: about {a.vram_reserve_mib} MiB (the experts' share is set lower)")
@@ -379,7 +453,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      if cuda_tk == 12:
          cfg["cuda"] = 12
      if hip:
-@@ -11258,12 +11336,14 @@
+@@ -11258,12 +11380,14 @@
              ok("parallel requests: one at a time (--parallel 1)")
      write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a))
      script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
@@ -396,7 +470,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      if vision != "none":
          say("  Images:           send them in the chat page, in chat.py (/image <path>) or over the API")
      if par is None and not par_said:                   # the opt-in, said once (nothing changes)
-@@ -11847,6 +11927,7 @@
+@@ -11847,6 +11971,7 @@
      """Steps 2-7 for inclusionAI Ling-3.2-Air (LING32_FAMILIES): the one build, the context, the memory tier the PC gets (strata_control/ling32_fit.py: shown with its warnings, any
      tier can be chosen with --tier), the engine program strata-ling32 (its own component, fetched through the signed feed like a model shape's), the model file (pinned size and
      SHA-256, from the configured sources or already in the folder), the tokenizer from the model file, the config and the start script.  The engine places the experts itself."""
@@ -404,7 +478,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      fam = LING32_FAMILIES[family]
      say()
      say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
-@@ -14643,6 +14724,7 @@
+@@ -14643,6 +14768,7 @@
      """Steps 2-7 for Qwen Qwen4-35B-A3B (QWEN4_FAMILIES): the build (recommended by strata_control/qwen4_fit.py for this PC's video memory and RAM, any build can be chosen), the PLE table
      (Q4, or Q8_0 when the RAM allows; --ple), the context, the engine of the shape q4_lite (component strata-q4-lite, fetched through the signed feed like a model shape's), the files
      (pinned sizes and SHA-256, from the configured sources or already in the folder), the tokenizer, the config and the start script."""
@@ -412,7 +486,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      fam = QWEN4_FAMILIES[family]
      say()
      say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
-@@ -14781,6 +14863,8 @@
+@@ -14781,6 +14907,8 @@
      engine program strata-hy4 (its own component, fetched through the signed feed like a model shape's), the build's file and the Engram shard every build shares (pinned sizes
      and SHA-256, from the configured sources or already in the folder), the tokenizer from the model file, the config and the start script.  The engine places the experts itself
      (the numbers written into the config are the rank-cut plan of hy4_fit), so there is no pack, profile, drafter or RAM budget to choose."""
@@ -421,7 +495,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      fam = HY4_FAMILIES[family]
      if hy4_gguf.canonical(getattr(a, "model", None)):  # AngelSlim's GGUF builds: the Strata engine's Hy4-Flash GGUF engine, not strata-hy4 (hy4_gguf.py)
          return install_hy4_flash_gguf(a, family, hy4_gguf.canonical(a.model), gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
-@@ -15457,6 +15541,7 @@
+@@ -15457,6 +15585,7 @@
  
  def install_inkling2(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
      """Steps 2-7 for Thinking Machines Inkling-2-Mini (.strata v1.1 or local .gguf, strata-inkling shape engine)."""
@@ -429,7 +503,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      fam = INKLING_FAMILIES[family]
      say()
      say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
-@@ -16099,7 +16184,8 @@
+@@ -16099,7 +16228,8 @@
      cfg_path = home() / f"strata-{tag.lower()}.json"
      write_setup_config(cfg_path, cfg)
      script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
@@ -439,7 +513,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      say()
      say("All set.")
      return 0
-@@ -16270,6 +16356,7 @@
+@@ -16270,6 +16400,7 @@
  
  def install_dsv41(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
      """Steps 2-7 for DeepSeek-V4.1-Flash-1214 (DSV41_FAMILIES, shape `dsv41`, `strata-dsv41`)."""
@@ -447,7 +521,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      fam = DSV41_FAMILIES[family]
      say()
      say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
-@@ -16521,6 +16608,7 @@
+@@ -16521,6 +16652,7 @@
  
  def install_glimmer(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
      """Steps 2-7 for Meta Muse-Glimmer 1.5 30B (GLIMMER_FAMILIES, shape `glimmer`, `strata-glimmer`)."""
@@ -455,7 +529,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      fam = GLIMMER_FAMILIES[family]
      say()
      say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
-@@ -16964,6 +17052,7 @@
+@@ -16964,6 +17096,7 @@
      (strata_control/nemochonk_fit.py: shown with its warnings), the engine program strata-nemochonk (its own component, fetched through the signed feed like a model shape's), the pack, the Vision and
      DMTP5 shards and the tokenizer folder (pinned size and SHA-256, from the configured sources or already in the folder), the config and the start script.  A file the person already has (`--gguf-dir`:
      one of our packs, a community GGUF or the original safetensors folder) is used as it is.  The engine places the experts itself."""
@@ -463,7 +537,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      fam = NEMOCHONK_FAMILIES[family]
      say()
      say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
-@@ -17683,7 +17772,7 @@
+@@ -17683,7 +17816,7 @@
      # on the first one alone unless given with --setup), --gpu N runs this start on one card; neither: the saved
      # choice, and asked once when the PC has cards that could share the model
      run_gpu = start_gpus(a.gpus) or a.gpu
@@ -472,7 +546,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      if a.calibrate and (a.setup or a.check or not have):    # #2036: said, not dropped
          why = ("--setup" if a.setup else "--check" if a.check else "no model is installed yet")
          warn(f"--calibrate does nothing with {why}: it tunes a model that is already installed. Run setup first, "
-@@ -18493,7 +18582,8 @@
+@@ -18493,7 +18626,8 @@
          tuned = calibrate_config(cfg_path)
      else:
          tuned = None                                   # not asked for: nothing to repeat below
@@ -482,7 +556,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
  
      say()
      say("All set.")
-@@ -18502,7 +18592,8 @@
+@@ -18502,7 +18636,8 @@
      if a.host and a.host not in ("127.0.0.1", "localhost"):
          say(f"  Other devices:    the server window prints this PC's address (http://<IP>:{port}/)"
              + ("" if a.api_key else " - no API key set: anyone on your network can use it"))
@@ -492,6 +566,15 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
      if vision != "none":
          say("  Images:           send them in the chat page, in chat.py (/image <path>) or over the API")
      if cfg.get("images"):
+@@ -18530,6 +18665,8 @@
+         if code:
+             event("error", message=f"setup ended with exit code {code}", exit_code=int(code))
+         event("done", exit_code=int(code or 0), run_config=str(_RUN_CONFIGS[-1]) if _RUN_CONFIGS else None)
++        if lines := enable_lines(code):                # packaged mode: the command that serves what this run set up
++            say("\n" + "\n".join(lines))
+         sys.exit(code)
+     except acquisition.AcquisitionRefused as e:         # a start that would have installed something: said, not done
+         say(f"\n  [X]  {e}")
 --- a/terminal/strata_control/setup_config.py
 +++ b/terminal/strata_control/setup_config.py
 @@ -430,8 +430,8 @@
@@ -507,7 +590,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
          cfg["cuda"] = 12
 --- /dev/null
 +++ b/terminal/tools/test_setup_packaged.py
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,435 @@
 +"""Tests for setup.py's packaged mode (opt-in, STRATA_STATE_DIR): a distribution installs Strata read-only and points
 +STRATA_STATE_DIR at a writable folder, which is home().  The model configs, settings.json and the default data folder go
 +there; setup never runs pip, downloads or compiles an engine or a reader, and writes no start script.  No GPU, no downloads.
@@ -570,7 +653,9 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
 +        self.root.mkdir()
 +        self.state.mkdir()
 +        patch(self, mock.patch.object(setup, "ROOT", self.root),
-+              mock.patch.object(setup, "STATE_DIR", self.state, create=True))
++              mock.patch.object(setup, "STATE_DIR", self.state, create=True),
++              mock.patch.object(setup, "UNIT_STATE_DIR", self.state, create=True),    # as if it were /var/lib/strata
++              mock.patch.object(setup, "_RUN_CONFIGS", []))
 +
 +
 +class SwitchTest(unittest.TestCase):
@@ -623,6 +708,7 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
 +        self.assertTrue((self.state / "settings.json").is_file())
 +        self.assertEqual(sorted(self.state.glob("run-*")), [])
 +        self.assertEqual([c for c in runs if "pip" in c], [])
++        self.assertEqual(setup.enable_lines(rc), [f"systemctl enable --now strata@{tag.lower()}.service"])
 +
 +
 +class PipTest(Packaged):
@@ -792,6 +878,132 @@ Tests: terminal/tools/test_setup_packaged.py, terminal/serve/test_packaged.py.  
 +        self.assertIsNone(setup.write_run_script("Q4", self.state / "strata-q4.json", 8095))
 +        self.assertEqual(files(self.root), set())
 +        self.assertEqual(files(self.state), set())
++
++
++class UnitStateDirTest(unittest.TestCase):
++    def test_the_unit_reads_its_configs_from_var_lib_strata(self):
++        self.assertEqual(setup.UNIT_STATE_DIR, Path("/var/lib/strata"))   # strata@.service: --config %S/strata/strata-%i.json
++
++
++class EnableLineTest(Packaged):
++    """Given packaged mode: a run that wrote run configs and ended with exit code 0 ends with the command that serves each
++    of them (strata@<tag>.service serves /var/lib/strata/strata-<tag>.json); any other run prints no such command."""
++    def written(self, *names: str) -> list:
++        paths = [self.state / n for n in names]
++        setup._RUN_CONFIGS.extend(paths)
++        return paths
++
++    def test_given_configs_written_when_setup_ends_with_0_then_it_prints_one_line_per_distinct_config(self):
++        self.written("strata-unsloth-ud-q4_k_xl.json", "strata-qwen-custom-my-build-2.json", "strata-unsloth-ud-q4_k_xl.json")
++        self.assertEqual(setup.enable_lines(0), ["systemctl enable --now strata@unsloth-ud-q4_k_xl.service",
++                                                 "systemctl enable --now strata@qwen-custom-my-build-2.service"])
++
++    def test_given_a_config_written_when_setup_fails_then_it_prints_no_line(self):
++        self.written("strata-iq3_s.json")
++        for code in (1, 2, 5):
++            with self.subTest(code=code):
++                self.assertEqual(setup.enable_lines(code), [])
++
++    def test_given_no_config_written_when_setup_ends_with_0_then_it_prints_no_line(self):
++        self.assertEqual(setup.enable_lines(0), [])
++        self.assertEqual(setup.enable_lines(None), [])
++
++    def test_given_no_packaged_mode_when_setup_wrote_a_config_then_it_prints_no_line(self):
++        self.written("strata-iq3_s.json")
++        with mock.patch.object(setup, "STATE_DIR", None):
++            self.assertEqual(setup.enable_lines(0), [])
++
++    def test_given_another_state_dir_when_setup_wrote_a_config_there_then_it_prints_no_line(self):
++        self.written("strata-iq3_s.json")
++        with mock.patch.object(setup, "UNIT_STATE_DIR", Path("/var/lib/strata")):
++            self.assertEqual(setup.enable_lines(0), [])
++
++    def test_given_a_file_the_unit_does_not_serve_then_it_prints_no_line(self):
++        setup._RUN_CONFIGS.extend([self.tmp / "strata-iq3_s.json", self.state / "settings.json"])
++        self.assertEqual(setup.enable_lines(0), [])
++
++    def test_given_a_tag_no_unit_name_can_hold_then_it_names_the_file_and_prints_no_command(self):
++        for tag in ("my model", "a\\b", "x;y", "$(id)", "caf\u00e9", "", "a" * 241):
++            with self.subTest(tag=tag):
++                setup._RUN_CONFIGS.clear()
++                self.written(f"strata-{tag}.json")
++                lines = setup.enable_lines(0)
++                self.assertEqual(len(lines), 1)
++                self.assertNotIn("systemctl", lines[0])
++                self.assertIn(f"strata-{tag}.json", lines[0])
++
++    def test_every_tag_setup_gives_a_build_yields_a_command_with_it_verbatim(self):
++        tags = [(fam["tag"] + m).lower() for fam in setup.FAMILIES.values() for m in setup.MODELS]
++        tags += [(fam["tag"] + m).lower() for fam in setup.OWN_PATH_FAMILIES.values() for m in fam["models"]]
++        tags += [setup.custom_models.run_tag(f, "My Build: v2!") for f in setup.custom_models.FAMILY_TAGS]
++        for tag in tags:
++            with self.subTest(tag=tag):
++                setup._RUN_CONFIGS.clear()
++                self.written(f"strata-{tag}.json")
++                self.assertEqual(setup.enable_lines(0), [f"systemctl enable --now strata@{tag}.service"])
++
++    def test_given_calibrate_rewrites_a_config_then_its_line_is_printed(self):
++        cfg_path = self.state / "strata-iq3_s.json"
++        cfg_path.write_text(json.dumps({"exe": "strata", "args": []}), encoding="utf-8")
++        cal = mock.Mock(run=lambda cfg, say: {"settings": {}, "report": {}}, apply=lambda args, settings: args)
++        with mock.patch.dict(sys.modules, {"calibrate": cal}), mock.patch.object(setup, "hardware_key", lambda c: "pc"), \
++                contextlib.redirect_stdout(io.StringIO()):
++            self.assertTrue(setup.calibrate_config(cfg_path))
++        self.assertEqual(setup.enable_lines(0), ["systemctl enable --now strata@iq3_s.service"])
++
++    def test_given_calibrate_fails_then_no_line_is_printed(self):
++        cfg_path = self.state / "strata-iq3_s.json"
++        cfg_path.write_text(json.dumps({"exe": "strata", "args": []}), encoding="utf-8")
++        cal = mock.Mock(run=mock.Mock(side_effect=RuntimeError("no GPU")), engine_error=lambda log, since: None)
++        with mock.patch.dict(sys.modules, {"calibrate": cal}), contextlib.redirect_stdout(io.StringIO()):
++            self.assertFalse(setup.calibrate_config(cfg_path))
++        self.assertEqual(setup.enable_lines(0), [])
++
++    def refresh(self, returncode: int, name: str = "strata-unsloth-ud-q4_k_xl.json", wrote: str | None = "") -> bool:
++        """--update's refresh of an untouched stale config, which a child setup.py rewrites.  The child's --output jsonl
++        "done" event names the run config it wrote (wrote; "" is the config itself, None is a child that names none)."""
++        cfg_path = self.state / name
++        cfg_path.write_text(json.dumps({"exe": "strata", "args": []}), encoding="utf-8")
++        done = {"schema_version": 1, "event": "done", "exit_code": returncode,
++                "run_config": str(cfg_path) if wrote == "" else wrote}
++        out = "\n".join([json.dumps({"schema_version": 1, "event": "step", "message": "x"}), json.dumps(done), ""])
++        self.child_cmd: list = []
++
++        def run(cmd, **kw):
++            self.child_cmd = cmd
++            return subprocess.CompletedProcess(cmd, returncode, out, "")
++        with mock.patch.object(setup.state_epoch, "needs_auto_refresh", lambda c: True), \
++                mock.patch.object(setup.state_epoch, "is_stale", lambda c: False), \
++                mock.patch.object(setup.custom_models, "is_custom_cfg", lambda c: False), \
++                mock.patch.object(setup.subprocess, "run", run):
++            return setup.refresh_untouched_config(cfg_path, {})
++
++    def test_given_update_refreshes_a_config_in_a_child_setup_then_its_line_is_printed(self):
++        self.assertTrue(self.refresh(0))
++        self.assertIn("jsonl", self.child_cmd)
++        self.assertEqual(setup.enable_lines(0), ["systemctl enable --now strata@unsloth-ud-q4_k_xl.service"])
++
++    def test_given_a_renamed_config_when_the_child_writes_another_file_then_that_file_is_printed(self):
++        wrote = str(self.state / "strata-iq3_s.json")       # the child rebuilds the tag from the config's choices
++        self.assertTrue(self.refresh(0, "strata-mine-iq3_s.json", wrote))
++        self.assertEqual(setup.enable_lines(0), ["systemctl enable --now strata@iq3_s.service"])
++
++    def test_given_a_child_that_names_no_config_then_no_line_is_printed(self):
++        self.assertTrue(self.refresh(0, wrote=None))
++        self.assertEqual(setup.enable_lines(0), [])
++
++    def test_given_the_child_setup_fails_then_no_line_is_printed(self):
++        self.assertFalse(self.refresh(1))
++        self.assertEqual(setup.enable_lines(0), [])
++
++    def test_given_help_or_a_bad_option_when_setup_runs_then_it_prints_no_command(self):
++        env = dict(os.environ, STRATA_STATE_DIR=str(self.state))
++        for argv, want in ((["--help"], 0), (["--no-such-option"], 2)):
++            with self.subTest(argv=argv):
++                res = subprocess.run([sys.executable, str(ROOT / "setup.py"), *argv], cwd=ROOT, env=env,
++                                     capture_output=True, text=True, timeout=120, check=False)
++                self.assertEqual(res.returncode, want, res.stderr[-2000:])
++                self.assertNotIn("systemctl enable", res.stdout + res.stderr)
 +
 +
 +class PortTest(unittest.TestCase):

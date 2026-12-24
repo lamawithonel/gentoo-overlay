@@ -6,9 +6,18 @@ user.  `strata-setup` runs the upstream installer as that user in
 packaged mode (`STRATA_STATE_DIR=/var/lib/strata`): it writes
 `/var/lib/strata/strata-<tag>.json`, puts model data in
 `/var/lib/strata/data`, and never runs pip, downloads an engine, or
-compiles one.  It never starts the server either; `systemctl enable
---now strata@<tag>` does.  `strata@<tag>.service` serves that config on
-the port it records (8095 for a new install) and logs to the journal.
+compiles one.  It never starts the server either: a run that ends with
+exit code 0 prints `systemctl enable --now strata@<tag>.service` for
+each config it wrote, and that command starts it.  A run that fails or
+writes no config (`--check`, for example) prints none, and so does
+`setup.py` run with `STRATA_STATE_DIR` set to any folder other than
+`/var/lib/strata`, the only one the unit reads.
+`strata@<tag>.service` serves that config on the port it records (8095
+for a new install) and logs to the journal.  The tag goes into the
+unit name as it is, without `systemd-escape`.  Setup's own tags hold
+only lower-case letters, digits, `.`, `_`, and `-`.  For a config whose
+tag a unit name cannot hold, setup prints a note to rename the file
+instead.
 
 The example drop-ins named below are installed uncompressed in
 `/usr/share/doc/strata-<version>/examples/`.  Copy one to
