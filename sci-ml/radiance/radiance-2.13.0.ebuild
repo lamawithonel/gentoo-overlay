@@ -237,6 +237,7 @@ src_install() {
 	docompress -x /usr/share/doc/${PF}/examples
 	docinto .
 	dodoc README.md docs/*.md
+	newdoc "${FILESDIR}"/radiance-gentoo.md README.gentoo.md
 	# Upstream installs the other bundled licenses here, but not these three:
 	# rapidyaml, and debugbreak and fast_float, which ryml.hpp embeds.
 	sed -n '/Copyright (c) 2011-2021, Scott Tsai/,/\*\//p' vendor/rapidyaml/ryml.hpp \
@@ -266,4 +267,6 @@ pkg_postinst() {
 	elog
 	elog "radiance.service does not start before the file names a model.  It listens"
 	elog "on 127.0.0.1:8000 unless the file says otherwise."
+	elog
+	elog "See ${EPREFIX}/usr/share/doc/${PF}/README.gentoo.md"
 }
