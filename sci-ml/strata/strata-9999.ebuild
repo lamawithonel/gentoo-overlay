@@ -11,7 +11,7 @@ ROCM_SKIP_GLOBALS=1
 # and C++ only, so RelWithDebInfo would leave the HIP kernels at -O2 -g.
 CMAKE_BUILD_TYPE=Release
 
-inherit cmake git-r3 python-single-r1 rocm systemd toolchain-funcs
+inherit cmake git-r3 optfeature python-single-r1 rocm systemd toolchain-funcs
 
 DESCRIPTION="Inference engine and OpenAI-compatible server for large language models"
 HOMEPAGE="https://github.com/Niko1221/Strata"
@@ -88,8 +88,8 @@ BDEPEND="
 "
 
 PATCHES=(
-	"${FILESDIR}"/${PN}-0.2.40-packaged-mode.patch
-	"${FILESDIR}"/${PN}-0.2.40-clang23-wmma-bf16.patch
+	"${FILESDIR}"/${PN}-0.2.41-packaged-mode.patch
+	"${FILESDIR}"/${PN}-0.2.41-clang23-wmma-bf16.patch
 )
 
 EPYTEST_PLUGINS=()
@@ -187,6 +187,15 @@ src_test() {
 		tools/test_setup_download.py::Resume::test_a_killed_download_continues
 		# The rest fail on unpatched trees too.  Timing: the stalled peer outlasts the 20 s read
 		serve/test_connection_deadline.py::PeerStall::test_a_stream_nobody_reads_does_not_hold_the_turn
+		# Expects no OpenCC data: s2tw resolves to s2tw.json in the first of /opt/homebrew/share/opencc,
+		# /usr/local/share/opencc, and /usr/share/opencc that has it (app-i18n/opencc installs the last)
+		serve/test_opencc_filter.py::OpenCCStreamFilterTests::test_config_spec_validation_and_missing_backend_raises_opencc_error
+		# Races: the handler frees its admission slot in a finally block, after the client has the answer
+		serve/test_server.py::MaxTokens::test_legacy_completions_obeys_admission_and_model_checks
+		# Stale upstream: index.html has no experts tab any more
+		serve/test_expert_heat.py::Page::test_the_tab_shows_only_when_the_model_saves_its_profile
+		# Stale upstream: web/monitor.js now sets innerHTML from a fixed template
+		serve/test_monitor.py::Monitor::test_page_and_relative_assets_are_served
 		# strata_tokenizer is tools/strata_tokenizer.py, which this spec leaves off sys.path
 		serve/test_dsv41_1214.py::Dsv41SamplingKindAndVision::test_kind_auto_wires_engram_dspark_and_vision_mode
 		# The fake encoder's failure answers 400, the spec wants 503
@@ -210,6 +219,9 @@ src_test() {
 	# The specs make git repositories under TMPDIR and expect no repository
 	# above them; a build directory inside a checkout would provide one.
 	local -x GIT_CEILING_DIRECTORIES="${WORKDIR%/*}"
+	# test_web_history.py picks fixed times whose local calendar days,
+	# which web/history.js groups by, come out as it expects in UTC
+	local -x TZ=UTC
 	cd terminal || die
 	epytest -p no:cacheprovider serve/test_*.py tools/test_setup_*.py
 }
@@ -299,4 +311,6 @@ pkg_postinst() {
 	elog "See ${EPREFIX}/usr/share/doc/${PF}/README.gentoo.md"
 	elog "for your own Hugging Face cache, a data directory elsewhere, allowed"
 	elog "host names, and SELinux."
+
+	optfeature "Simplified and Traditional Chinese output conversion (--opencc)" app-i18n/opencc
 }

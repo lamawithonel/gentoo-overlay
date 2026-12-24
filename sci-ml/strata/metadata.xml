@@ -7,7 +7,7 @@
 	</maintainer>
 	<use>
 		<flag name="default-offline">Start the server with --offline by default: no image URLs fetched and no MCP or tool subprocesses, and the server refuses to start when its config has MCP servers, before_load, or remote image sources; drop-ins switch it either way</flag>
-		<flag name="hipblaslt">Use <pkg>sci-libs/hipBLASLt</pkg> and upstream's tuning tables for prompt processing (on by default on gfx11 cards; STRATA_HIPBLASLT_TABLE=on enables it on gfx12)</flag>
+		<flag name="hipblaslt">Use <pkg>sci-libs/hipBLASLt</pkg> and upstream's tuning tables for prompt processing (on by default on gfx11 cards and on a Radeon AI PRO R9700; STRATA_HIPBLASLT_TABLE=on enables it on other gfx12 cards)</flag>
 		<flag name="vision">Build the image readers (CPU and HIP) so models can read pictures</flag>
 		<flag name="rocm">Build the inference engine for AMD GPUs with HIP (<pkg>dev-util/hip</pkg>)</flag>
 	</use>

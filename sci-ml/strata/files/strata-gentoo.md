@@ -121,12 +121,18 @@ With `USE=hipblaslt` the engine uses hipBLASLt for the dense matrix
 products of the prompt and installs upstream's tuning tables in
 `/usr/lib/strata/engine/tuning`.  It loads the table for its GPU and
 the running hipBLASLt version by itself on RDNA 3 cards (gfx11, Strix
-Halo included).  Upstream measured a 128K-token prompt 82% faster with
-it on an RX 7900 XTX.  Set `Environment=STRATA_HIPBLASLT_TABLE=off` in
-a drop-in to turn that off.  RDNA 4 cards (gfx12) load no table by
-default; `Environment=STRATA_HIPBLASLT_TABLE=on` turns it on, but
-upstream ships no gfx12 table for hipBLASLt 1.4 (ROCm 10.1).  A card or
-hipBLASLt version without a table falls back to plain hipBLAS.
+Halo included) and on a Radeon AI PRO R9700.  The engine takes a card
+for an R9700 when it is a discrete gfx1201 with at least 30 GiB and 64
+or 32 compute units, and loads the table there in its default R9700
+fast mode: `STRATA_R9700_Q4` and `STRATA_R9700_Q4_EXACT` unset, and
+`STRATA_R9700_Q4_PF_LT` not `0`.  Upstream measured a 128K-token prompt
+82% faster with it on an RX 7900 XTX.  Set
+`Environment=STRATA_HIPBLASLT_TABLE=off` in a drop-in to turn that off.
+Other RDNA 4 cards (gfx12) load no table by default;
+`Environment=STRATA_HIPBLASLT_TABLE=on` turns it on.  Upstream ships no
+gfx12 table for hipBLASLt 1.4 (ROCm 10.1), so with it every gfx12 card,
+the R9700 included, runs without one.  A card or hipBLASLt version
+without a table falls back to plain hipBLAS.
 
 ## Models with their own engine
 
