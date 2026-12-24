@@ -1,0 +1,22 @@
+Ling-3.2-Air: leave out the forced -mavx2 -mfma -mf16c on two files when STRATA_ISA_FLOOR is set.
+
+The standalone ling32 build gives src/quant/sk_codecs.cpp and ling32_cpu_expert.cpp those flags on every x86 GCC or
+Clang build.  Both pick their SIMD code from the compiler's macros (__AVX2__, and __FMA__ for ling32_cpu_expert.cpp)
+and have a scalar path, so a build with STRATA_ISA_FLOOR set (the root build's older-CPU knob, passed to this
+standalone build too) leaves the flags out and keeps -ffp-contract=off on ling32_cpu_expert.cpp.  Tested: with
+this patch and STRATA_ISA_FLOOR=avx, strata-ling32 built through Portage (HIP, gfx1100) and its --version ran on a
+CPU with AVX and no AVX2.  No model has run, so the scalar path under load is untested.  Not sent upstream.
+--- a/engine/src/ling32/CMakeLists.txt
++++ b/engine/src/ling32/CMakeLists.txt
+@@ -69,7 +69,10 @@
+   ling32_vision.cpp)
+ target_include_directories(ling32_core PUBLIC ${engine_root}/include ${_zstd_inc})
+ target_link_libraries(ling32_core PUBLIC ${_zstd_link} Threads::Threads)
+-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT MSVC)
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT MSVC AND STRATA_ISA_FLOOR)
++  # an older-CPU build (the root's STRATA_ISA_FLOOR): both files pick their code from the compiler flags, scalar without AVX2
++  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/ling32_cpu_expert.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
++elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT MSVC)
+   set_source_files_properties(${engine_root}/src/quant/sk_codecs.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/ling32_cpu_expert.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c;-ffp-contract=off")
+ endif()

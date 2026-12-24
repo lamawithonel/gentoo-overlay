@@ -38,7 +38,7 @@ ROCM_USEDEP=${ROCM_USEDEP%,}
 HIPBLASLT_USEDEP="amdgpu_targets_gfx1100(-)?,amdgpu_targets_gfx1101(-)?,amdgpu_targets_gfx1151(-)?,amdgpu_targets_gfx1200(-)?,amdgpu_targets_gfx1201(-)?"
 # Engine programs of their own: flag <name> installs /usr/lib/strata/engine/strata-<name>,
 # which setup runs for that model when engine/BUILD.json lists it in "engines".
-STRATA_ENGINES=( dsv41 glimmer hy4 inkling nemochonk )
+STRATA_ENGINES=( dsv41 glimmer hy4 inkling ling32 nemochonk )
 
 IUSE="
 	${AMDGPU_OFFICIAL[*]/#/+amdgpu_targets_} ${AMDGPU_UNOFFICIAL[*]/#/amdgpu_targets_}
@@ -76,6 +76,7 @@ DEPEND="
 		hipblaslt? ( sci-libs/hipBLASLt:=[${HIPBLASLT_USEDEP}] )
 	)
 	hy4? ( app-arch/zstd:= )
+	ling32? ( app-arch/zstd:= )
 "
 # The r2 revisions of both policy versions are the first to label the engine programs.
 SELINUX_ENGINES_RDEPEND="
@@ -101,6 +102,7 @@ RDEPEND="
 	glimmer? ( ${SELINUX_ENGINES_RDEPEND} )
 	hy4? ( ${SELINUX_ENGINES_RDEPEND} )
 	inkling? ( ${SELINUX_ENGINES_RDEPEND} )
+	ling32? ( ${SELINUX_ENGINES_RDEPEND} )
 	nemochonk? ( ${SELINUX_ENGINES_RDEPEND} )
 "
 BDEPEND="
@@ -115,6 +117,7 @@ PATCHES=(
 	"${FILESDIR}"/${PN}-0.2.41-packaged-mode.patch
 	"${FILESDIR}"/${PN}-0.2.41-clang23-wmma-bf16.patch
 	"${FILESDIR}"/${PN}-0.2.41-hy4-isa-floor.patch
+	"${FILESDIR}"/${PN}-0.2.41-ling32-isa-floor.patch
 )
 
 EPYTEST_PLUGINS=()
@@ -175,7 +178,7 @@ _strata_engine_configure() {
 _strata_engine_program() {
 	case ${1} in
 		dsv41|hy4) echo "${BUILD_DIR}"/strata-${1} ;;
-		glimmer|nemochonk) echo "${WORKDIR}"/engine-${1}/strata-${1} ;;
+		glimmer|ling32|nemochonk) echo "${WORKDIR}"/engine-${1}/strata-${1} ;;
 		inkling) echo "${BUILD_DIR}"/src/inkling2/strata-inkling ;;
 		*) die "no engine program named strata-${1}" ;;
 	esac
@@ -232,6 +235,18 @@ src_configure() {
 			-DSTRATA_BUILD_TESTS=OFF \
 			-DCMAKE_HIP_ARCHITECTURES="${archs%;}"
 	fi
+	if use ling32; then
+		local ling32_args=(
+			-DLING32_HIP=ON
+			-DLING32_HIP_ARCH="${archs%;}"
+			-DLING32_VENDORED_ZSTD=OFF
+		)
+		# the root build's floor; strata-0.2.41-ling32-isa-floor.patch drops -mavx2 with it
+		if [[ ${floor} != portable ]]; then
+			ling32_args+=( -DSTRATA_ISA_FLOOR=${floor} )
+		fi
+		_strata_engine_configure ling32 src/ling32 "${ling32_args[@]}"
+	fi
 	if use nemochonk; then
 		# hip/, not its parent: the parent's NEMOCHONK_HIP route links CUDA libraries
 		_strata_engine_configure nemochonk src/nemochonk/hip \
@@ -254,6 +269,9 @@ src_compile() {
 		$(usev inkling strata-inkling)
 	if use glimmer; then
 		BUILD_DIR="${WORKDIR}"/engine-glimmer cmake_src_compile strata-glimmer
+	fi
+	if use ling32; then
+		BUILD_DIR="${WORKDIR}"/engine-ling32 cmake_src_compile strata-ling32
 	fi
 	if use nemochonk; then
 		# ncx's OUTPUT_NAME is strata-nemochonk, the program setup runs
