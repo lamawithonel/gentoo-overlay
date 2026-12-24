@@ -1,4 +1,6 @@
 /usr/lib/strata/engine/strata(-vision(-hip)?)?	--	gen_context(system_u:object_r:strata_exec_t,s0)
+# The engine programs of their own (engine/src/<family> upstream), beside strata.
+/usr/lib/strata/engine/strata-(dsv41|glimmer|hy4|inkling|ling32|nemochonk)	--	gen_context(system_u:object_r:strata_exec_t,s0)
 /usr/lib/strata/serve/server\.py	--	gen_context(system_u:object_r:strata_exec_t,s0)
 
 # Base policy 2.20260922 and 9999 label this xserver_misc_device_t; two

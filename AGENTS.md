@@ -69,9 +69,14 @@
      stand, capping the base below the next patch bundle because
      two labels for one path fail the policy load.  From
      2.20260922 the base labels `/dev/kfd` itself, so the
-     2.20260922_p1-r1 ebuild carries a `POLICY_PATCH` that
+     2.20260922_p1-r2 ebuild carries a `POLICY_PATCH` that
      switches the module to `xserver_misc_device_t`, and its
      pkg_postinst reloads every module so the new base loads.
+     The shared `strata.fc` labels the six engine programs of
+     their own (`/usr/lib/strata/engine/strata-<family>`)
+     `strata_exec_t`; the r2 revisions of both versions are the
+     first with that label, so sci-ml/strata's atom must exclude
+     2.20260922_p1-r1.
      ::gentoo keywords both base versions stable on amd64 and
      arm64; keep both ebuilds until the maintainer drops the
      older one.
