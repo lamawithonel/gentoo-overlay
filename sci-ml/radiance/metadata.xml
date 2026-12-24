@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="project">
+		<email>lucas.yamanishi@gmail.com</email>
+		<name>Lucas Yamanishi</name>
+	</maintainer>
+	<use>
+		<flag name="ffmpeg">Decode pictures, video, and audio in requests, and encode generated pictures and video.  Without it, by reading the source and not by a run, an image request runs the whole generation and then fails with HTTP 500, a video job fails, and /v1/models still lists both capabilities</flag>
+		<flag name="glide">Serve fastino's GLiDE decision models, with code under the Fastino Community License (Fastino-Community)</flag>
+		<flag name="kbench">Install rad-kbench and the kernel self-tests, which check GPU kernels against recorded results (about 110 MB of recordings)</flag>
+		<flag name="liquid-d1">Serve Liquid AI's d1 decision models, with prompt text under the LFM Open License v1.0 (LFM-1.0); LFM2 and LFM3 chat models do not need it</flag>
+	</use>
+</pkgmetadata>

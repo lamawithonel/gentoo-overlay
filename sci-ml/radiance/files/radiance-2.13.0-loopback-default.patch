@@ -1,0 +1,38 @@
+Listen on 127.0.0.1 when the configuration has no server.host.
+
+v2.13.0 listens on 0.0.0.0 there, with no API key, while docs/GUIDE.md names 127.0.0.1 as the default.  Config::host is
+the value both the fleet's listener (core/fleet/fleet.cpp, transport_options) and a single engine's server
+(core/engine_server.cpp) copy, so the defaults in ServerOptions and TransportOptions never reach a socket and stay as
+they are.  Not sent upstream.
+
+diff --git a/core/rad_core.h b/core/rad_core.h
+index 0cdb82c..8dad308 100644
+--- a/core/rad_core.h
++++ b/core/rad_core.h
+@@ -1589,7 +1589,7 @@ struct Config {
+      * container carries an audio encoder; --mm-max-patches 0 (text only) turns it off too. */
+     int64_t mm_audio_frames = -1;
+ 
+-    std::string host = "0.0.0.0";
++    std::string host = "127.0.0.1";
+     /* The chat endpoint's default `reasoning_effort`, empty for the template's own default.
+      * Passed through verbatim: the legal set belongs to the template. */
+     std::string reasoning_effort;
+--- a/tests/fleet_config_test.cpp
++++ b/tests/fleet_config_test.cpp
+@@ -114,6 +114,15 @@ TEST(server_and_memory_keys_reach_every_model) {
+     CHECK_EQ(fc.queue_reserve, 0);   /* unset: fleet.cpp's own default stands */
+ }
+ 
++/* No server.host: the listener takes no key by default, so it stays on the loopback (docs/GUIDE.md). */
++TEST(the_listener_is_on_the_loopback_by_default) {
++    fleet::FleetConfig fc;
++    REQUIRE_EQ(yload("server:\n  port: 8123\nmodels:\n  a: {model: /m/a.rad}\n", &fc), RAD_OK);
++    CHECK_EQ(fc.models.front().cfg.host, "127.0.0.1");
++    REQUIRE_EQ(yload("models:\n  a: {model: /m/a.rad}\n", &fc), RAD_OK);
++    CHECK_EQ(fc.models.front().cfg.host, "127.0.0.1");
++}
++
+ /* server.DO_NOT_USE_UNLESS_YOU_KNOW_WHAT_YOU_ARE_DOING_enable_remote_dashboard_access_without_apikey: reaches every model's Config, and is refused beside
+  * server.api-key. */
+ TEST(keyless_remote_access_key) {

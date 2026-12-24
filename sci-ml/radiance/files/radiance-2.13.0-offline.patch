@@ -1,0 +1,170 @@
+Add an offline switch: RADIANCE_OFFLINE, when not empty, stops scripts/hfget.sh before it runs curl.
+
+It exits with status 3, which the server already reads as "nothing on disk was changed": a complete earlier copy is
+served, and a model that is not on disk is refused.  Control vectors follow the same path.  The check comes before the
+ones for curl and jq, which an offline run does not need.
+
+An update that was interrupted may leave a mix of old and new files beside the old manifest.  Offline, the script exits
+with status 1 for such a copy, so the server refuses it.  To know it, an update of a complete copy that has something to
+fetch creates .hfget-manifest.updating in the destination before its first transfer, and removes it once the new
+manifest is in place.  A first download and a check that finds nothing to fetch do not create it.  A stop after the last
+transfer also leaves the file, so an offline run then refuses a whole copy, until a run with the hub completes.  Without
+the switch nothing changes: when the hub cannot be reached, the server still serves such a mix, as upstream does.
+
+Not sent upstream.
+
+diff --git a/scripts/hfget.sh b/scripts/hfget.sh
+--- a/scripts/hfget.sh
++++ b/scripts/hfget.sh
+@@ -33,6 +33,12 @@
+ # safetensors do not hold (Fish Audio drama-3's codec.pth) and is fetched, as the checkpoint reader
+ # reads it (core/format/torch_zip.h).
+ #
++# RADIANCE_OFFLINE, when not empty, stops the run before any request, with status 3: a complete
++# earlier copy is served and any other model is refused. With status 1 when an update of a complete
++# copy was interrupted, since the directory may then mix old and new files. Such an update leaves
++# <dest>/.hfget-manifest.updating, which the next complete run removes. A check that finds nothing
++# to fetch and a first download do not write it.
++#
+ # HFGET_JOBS concurrent transfers, default 4. These are long sequential reads: a few streams
+ # saturate the link and more only make the destination seek.
+ set -e
+@@ -124,6 +130,14 @@
+     ""|/*|*/|.|..|*..*|*[!A-Za-z0-9._/-]*)
+         echo "hfget: invalid revision '$rev'" >&2; exit 2;;
+ esac
++if [ -n "$RADIANCE_OFFLINE" ]; then
++    if [ -e "$dest/.hfget-manifest.updating" ]; then
++        echo "hfget: an update of $repo was interrupted, so $dest may mix old and new files" >&2
++        exit 1
++    fi
++    echo "hfget: RADIANCE_OFFLINE is set, so $repo@$rev is neither checked nor fetched" >&2
++    exit 3
++fi
+ jobs=${HFGET_JOBS:-4}
+ command -v jq >/dev/null || { echo "hfget: jq is required" >&2; exit 2; }
+ command -v curl >/dev/null || { echo "hfget: curl is required" >&2; exit 2; }
+@@ -217,7 +231,9 @@
+ 
+ export HFGET_CHILD=1 HFGET_DEST="$dest" HFGET_REPO="$repo" HFGET_REV="$rev" HFGET_MAN_OUT="$dest/.hfget-manifest.tmp"
+ self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
++if [ "$todo" -gt 0 ] && [ -f "$dest/.hfget-manifest" ]; then : > "$dest/.hfget-manifest.updating"; fi
+ tr '\n' '\0' < "$list" | xargs -0 -P "$jobs" -I{} sh "$self" "{}" \
+     || { echo "hfget: incomplete -- re-run to resume" >&2; exit 1; }
+ mv "$HFGET_MAN_OUT" "$dest/.hfget-manifest"
++rm -f "$dest/.hfget-manifest.updating"
+ echo "hfget: complete -- $(du -sh "$dest" | cut -f1) in $dest"
+--- a/tests/hf_model_test.cpp
++++ b/tests/hf_model_test.cpp
+@@ -266,6 +266,111 @@
+     }
+ }
+ 
++/* RADIANCE_OFFLINE: hfget.sh stops before curl runs, with the status that serves a complete copy and
++ * refuses a model that is not here. An empty value is not offline. */
++TEST(offline_serves_the_complete_copy_and_asks_the_hub_for_nothing) {
++    NEED_ARTIFACT(hfget_beside_this_binary());
++    TempDir root;
++    const std::string asked = root.path + "/curl-ran";
++    FakeCurl curl("#!/bin/sh\n: > '" + asked + "'\nexit 6\n");
++    const std::string cached = "radiance-test-owner/cached", missing = "radiance-test-owner/missing";
++    fs::create_directories(root.path + "/" + cached);
++    for (const char* n : { "/m.rad", "/.hfget-manifest" })
++        if (FILE* f = std::fopen((root.path + "/" + cached + n).c_str(), "w")) std::fclose(f);
++
++    const char* was = std::getenv("RADIANCE_OFFLINE");
++    const std::string saved = was ? was : "";
++    std::string log;
++    auto resolve = [&](const std::string& repo) {
++        Config c;
++        c.model = repo;
++        c.download_dir = root.path;
++        bool ok = false;
++        log = stderr_of([&] { ok = resolve_hf_model(c); });
++        return ok ? c.model : std::string();
++    };
++    setenv("RADIANCE_OFFLINE", "1", 1);
++    CHECK_EQ(resolve(cached), root.path + "/" + cached + "/m.rad");
++    CHECK(has(log, "RADIANCE_OFFLINE is set"));
++    CHECK_EQ(resolve(missing), "");
++    CHECK(has(log, "RADIANCE_OFFLINE is set"));
++    CHECK(has(log, "exit 3"));
++    CHECK(!fs::exists(root.path + "/" + missing));
++    CHECK(!fs::exists(asked));
++
++    if (on_path("jq")) {
++        setenv("RADIANCE_OFFLINE", "", 1);
++        CHECK_EQ(resolve(missing), "");
++        CHECK(fs::exists(asked));
++    }
++    if (was) setenv("RADIANCE_OFFLINE", saved.c_str(), 1);
++    else unsetenv("RADIANCE_OFFLINE");
++}
++
++/* A hub that lists the file of kBrokenTransfer and sends it. */
++const char* kWholeTransfer =
++    "#!/bin/sh\n"
++    "out=''; prev=''\n"
++    "for a in \"$@\"; do\n"
++    "  case \"$a\" in *api/models*)\n"
++    "    printf '[{\"type\":\"file\",\"path\":\"new.bin\",\"size\":5}]'; exit 0;; esac\n"
++    "  [ \"$prev\" = -o ] && out=\"$a\"\n"
++    "  prev=\"$a\"\n"
++    "done\n"
++    "printf 01234 > \"$out\"\n";
++
++/* An interrupted update may leave old and new files side by side, so an offline run refuses the
++ * copy until a run completes it. A first download and a check with nothing to fetch, stopped at
++ * the same place, mark nothing. */
++TEST(offline_refuses_a_copy_whose_update_was_interrupted) {
++    NEED_ARTIFACT(hfget_beside_this_binary());
++    if (!on_path("jq")) SKIP("no jq on PATH, which hfget.sh needs");
++    TempDir root;
++    const std::string repo = "radiance-test-owner/radiance-test-model";
++    const std::string dest = root.path + "/" + repo, updating = dest + "/.hfget-manifest.updating";
++    const char* was = std::getenv("RADIANCE_OFFLINE");
++    const std::string saved = was ? was : "";
++    std::string log;
++    auto resolve = [&](const char* offline) {
++        setenv("RADIANCE_OFFLINE", offline, 1);
++        Config c;
++        c.model = repo;
++        c.download_dir = root.path;
++        bool ok = false;
++        log = stderr_of([&] { ok = resolve_hf_model(c); });
++        return ok;
++    };
++    {
++        FakeCurl curl(kBrokenTransfer);
++        CHECK(!resolve(""));                   /* a first download, interrupted */
++        CHECK(has(log, "exit 1"));
++        CHECK(!fs::exists(updating));
++        for (const char* n : { "/m.rad", "/.hfget-manifest" })
++            if (FILE* f = std::fopen((dest + n).c_str(), "w")) std::fclose(f);
++        CHECK(!resolve(""));                   /* an update, interrupted */
++        CHECK(fs::exists(updating));
++        CHECK(!resolve("1"));
++        CHECK(has(log, "was interrupted"));
++        CHECK(has(log, "exit 1"));
++    }
++    FakeCurl curl(kWholeTransfer);
++    CHECK(resolve(""));
++    CHECK(!fs::exists(updating));
++    CHECK(resolve("1"));
++    const std::string xargs = curl.bin.path + "/xargs";
++    if (FILE* f = std::fopen(xargs.c_str(), "w")) {
++        std::fputs("#!/bin/sh\nexit 1\n", f);
++        std::fclose(f);
++    }
++    ::chmod(xargs.c_str(), 0755);
++    CHECK(!resolve(""));                       /* a check of the complete copy, interrupted */
++    CHECK(has(log, "exit 1"));
++    CHECK(!fs::exists(updating));
++    CHECK(resolve("1"));
++    if (was) setenv("RADIANCE_OFFLINE", saved.c_str(), 1);
++    else unsetenv("RADIANCE_OFFLINE");
++}
++
+ /* A hub whose repo holds safetensors beside a torch copy of the same weights and a codec that only
+  * ships as a .pth: the copies (pytorch_model*.pth, a pickle .bin) are skipped, the codec is
+  * fetched, since the checkpoint reader reads it (core/format/torch_zip.h). */

@@ -1,0 +1,1060 @@
+Two CMake options leave out the code that is not under a free license
+
+RAD_WITH_LIQUID_D1 covers Liquid AI's d1 decision models: the two adapters
+that carry prompt text under the LFM Open License v1.0, the arch/d1set
+plugin, and its ABI header.  RAD_WITH_GLIDE covers fastino's GLiDE: the
+rewrite of its prompt code, the split of pictures from a state, and the
+recurrent depth.  Both are ON by default, which builds what upstream builds.
+
+With an option OFF, none of that is compiled or installed, and a request, a
+container, or a checkpoint that needs it fails with a message that names the
+option and the Gentoo USE flag.  LFM2 and LFM3 chat models and the other
+decision models do not need either option.
+
+The patch's tests do not cover the server's refusal of a container with
+GLiDE's recurrent depth, because a build without GLiDE cannot write one.
+It was checked by hand, outside Portage, with a container that a build
+with GLiDE wrote.
+
+The JSON and text helpers that the other decision adapters share move from
+systemone.cpp to decision_common.cpp unchanged.
+
+Not sent upstream.
+
+diff -urN a/arch/CMakeLists.txt b/arch/CMakeLists.txt
+--- a/arch/CMakeLists.txt
++++ b/arch/CMakeLists.txt
+@@ -48,6 +48,9 @@
+   if(a STREQUAL "common")
+     continue()
+   endif()
++  if(a STREQUAL "d1set" AND NOT RAD_WITH_LIQUID_D1)
++    continue()
++  endif()
+   if(EXISTS ${d}/CMakeLists.txt)
+     # Each plugin's own build rules, the same ones it uses out of tree.
+     add_subdirectory(${a})
+@@ -66,6 +69,20 @@
+ # Installed flat into arch/. These headers include each other by bare basename, which resolves
+ # relative to the including file in both trees, and rad_arch.h's "rad_builder.h" resolves against
+ # the include root that radiance::abi provides.
++set(RAD_ARCH_LEFT_OUT "")
++if(NOT RAD_WITH_GLIDE)
++  # The installed header is the one that was compiled: the branch without GLiDE, and no more.
++  set(RAD_ARCH_LEFT_OUT PATTERN "rad_block_readout.h" EXCLUDE)
++  file(READ ${CMAKE_CURRENT_SOURCE_DIR}/common/rad_block_readout.h _h)
++  string(REGEX REPLACE "\n \\*\n \\* Midloop:.*\n \\*/\n#pragma once" "\n */\n#pragma once" _h "${_h}")
++  string(REGEX REPLACE "#ifndef RAD_NO_GLIDE\n.*#else\n(.*)#endif /\\* RAD_NO_GLIDE \\*/\n" "\\1" _h "${_h}")
++  if(_h MATCHES "RAD_NO_GLIDE|recurrent\\.py|op_save")
++    message(FATAL_ERROR "rad_block_readout.h: GLiDE's recurrent depth was not cut from the installed copy")
++  endif()
++  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/rad_block_readout.h "${_h}")
++  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/rad_block_readout.h
++          DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/radiance/arch)
++endif()
+ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/common/
+         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/radiance/arch
+-        FILES_MATCHING PATTERN "*.h")
++        FILES_MATCHING PATTERN "*.h" ${RAD_ARCH_LEFT_OUT})
+diff -urN a/arch/common/rad_block_readout.h b/arch/common/rad_block_readout.h
+--- a/arch/common/rad_block_readout.h
++++ b/arch/common/rad_block_readout.h
+@@ -42,6 +42,7 @@
+ /* The readout's width: one value an answer code. */
+ constexpr int64_t kReadoutCodes = 255;
+ 
++#ifndef RAD_NO_GLIDE
+ struct ReadoutMidloop {
+     enum { MAX_BLOCKS = 4 };
+     int n_blocks = 0;
+@@ -138,6 +139,28 @@
+         }
+     }
+ };
++#else
++/* Built without GLiDE: a container that asks for its recurrent depth is refused, and every other
++ * one runs its layers once. */
++struct ReadoutMidloop {
++    int n_blocks = 0, first[1] = {}, passes = 1;
++    int parse(const RadModelMeta* meta, int64_t) {
++        const char* s = rad_meta_gets(meta, "decision.readout.midloop.blocks", "");
++        if (!s || !*s) return RAD_OK;
++        std::fprintf(stderr, "radiance: readout: this build leaves out fastino's GLiDE models and "
++                             "their recurrent depth; build it with -DRAD_WITH_GLIDE=ON (Gentoo: "
++                             "USE=glide)\n");
++        return RAD_E_UNSUPPORTED;
++    }
++    bool on() const { return false; }
++    int whole_x(int*, int) const { return 0; }
++    int declare(RadBuilder*, Names&, const Geom&, rad_buf) { return RAD_OK; }
++    template <class F>
++    void run(RadCtx*, int64_t n, int64_t, rad_buf, const F& layer) const {
++        for (int64_t i = 0; i < n; ++i) layer(i);
++    }
++};
++#endif /* RAD_NO_GLIDE */
+ 
+ struct ReadoutHead {
+     int64_t E = 0;
+diff -urN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -22,6 +22,9 @@
+     "ON | OFF | AUTO -- decode image, video and audio parts with libavformat/libavcodec/libswscale/libswresample")
+ set_property(CACHE RAD_WITH_FFMPEG PROPERTY STRINGS ON OFF AUTO)
+ option(RAD_BUILD_TESTS "Build the test suite"                            ON)
++# Model families whose code is not under a free license.  OFF compiles and installs none of it.
++option(RAD_WITH_LIQUID_D1 "Serve Liquid AI d1 (LFM Open License v1.0)"    ON)
++option(RAD_WITH_GLIDE     "Serve fastino GLiDE (Fastino Community License)" ON)
+ option(RAD_ASAN        "Build host code with AddressSanitizer and UBSan"  OFF)
+ option(RAD_TSAN        "Build host code with ThreadSanitizer"             OFF)
+ # LLVM 24's VOPD pairing is not repeatable unless patched (docker/llvm-vopd-pairing.patch); when
+@@ -190,6 +193,12 @@
+   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/abi>
+   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/radiance>)
+ target_compile_definitions(rad_abi INTERFACE RAD_DEFAULT_HOME="${RAD_DEFAULT_HOME}")
++if(NOT RAD_WITH_LIQUID_D1)
++  target_compile_definitions(rad_abi INTERFACE RAD_NO_LIQUID_D1=1)
++endif()
++if(NOT RAD_WITH_GLIDE)
++  target_compile_definitions(rad_abi INTERFACE RAD_NO_GLIDE=1)
++endif()
+ 
+ if(RAD_HIP_FOUND)
+   target_compile_definitions(rad_abi INTERFACE RAD_HAVE_HIP=1)
+@@ -431,9 +440,13 @@
+ # (a) The ABI headers, which include only each other and C standard headers. arch/common/ is
+ # installed by arch/CMakeLists.txt. Under include/radiance/ to avoid clashes in shared prefixes such
+ # as /usr; the include spelling is unchanged because the target's include path is radiance/ itself.
++set(RAD_ABI_LEFT_OUT "")
++if(NOT RAD_WITH_LIQUID_D1)
++  set(RAD_ABI_LEFT_OUT PATTERN "rad_d1set.h" EXCLUDE)
++endif()
+ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/abi/
+         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/radiance
+-        FILES_MATCHING PATTERN "*.h")
++        FILES_MATCHING PATTERN "*.h" ${RAD_ABI_LEFT_OUT})
+ 
+ # (b) The ABI target as radiance::abi. It carries the include path, RAD_DEFAULT_HOME and RAD_HAVE_HIP,
+ # the flags a plugin must be compiled with to load in this engine.
+@@ -487,7 +500,9 @@
+         DESTINATION ${CMAKE_INSTALL_DOCDIR}/third_party RENAME yyjson.LICENSE)
+ install(FILES vendor/cpp-httplib/LICENSE
+         DESTINATION ${CMAKE_INSTALL_DOCDIR}/third_party RENAME cpp-httplib.LICENSE)
+-install(FILES core/server/adapters/LICENSE.lfm
+-        DESTINATION ${CMAKE_INSTALL_DOCDIR}/third_party RENAME liquidai-d1.LICENSE)
++if(RAD_WITH_LIQUID_D1)
++  install(FILES core/server/adapters/LICENSE.lfm
++          DESTINATION ${CMAKE_INSTALL_DOCDIR}/third_party RENAME liquidai-d1.LICENSE)
++endif()
+ install(FILES dashboard/THIRD-PARTY-LICENSES.txt
+         DESTINATION ${CMAKE_INSTALL_DOCDIR}/third_party RENAME dashboard.LICENSES)
+diff -urN a/core/build/startup.cpp b/core/build/startup.cpp
+--- a/core/build/startup.cpp
++++ b/core/build/startup.cpp
+@@ -229,6 +229,11 @@
+         return RAD_E_NOKERNEL;
+     }
+     if (!arch_id.empty() && out->arch_plugin.empty()) {
++#ifdef RAD_NO_LIQUID_D1
++        if (arch_id == "d1set")
++            RAD_ERR("this build leaves out Liquid AI's d1 models; build it with "
++                    "-DRAD_WITH_LIQUID_D1=ON (Gentoo: USE=liquid-d1)");
++#endif
+         /* No match, no model (spec §1). List what is installed with its quantisation, to tell an
+          * unsupported architecture from one supported only at another weight format. */
+         std::string have, same;
+diff -urN a/core/CMakeLists.txt b/core/CMakeLists.txt
+--- a/core/CMakeLists.txt
++++ b/core/CMakeLists.txt
+@@ -13,6 +13,12 @@
+        ${CMAKE_CURRENT_SOURCE_DIR}/${d}/*.c)
+   list(APPEND RAD_CORE_SRC ${_s})
+ endforeach()
++if(NOT RAD_WITH_LIQUID_D1)
++  list(FILTER RAD_CORE_SRC EXCLUDE REGEX "/server/adapters/(systemone|d1set)\\.cpp$")
++endif()
++if(NOT RAD_WITH_GLIDE)
++  list(FILTER RAD_CORE_SRC EXCLUDE REGEX "/server/adapters/readout_glide\\.cpp$")
++endif()
+ # The top level minus main.cpp, which belongs to the `radiance` executable. Every architecture plugin
+ # host links the archive whole (tools/CMakeLists.txt), so a main() inside it would collide with each
+ # tool's own.
+diff -urN a/core/engine_server.cpp b/core/engine_server.cpp
+--- a/core/engine_server.cpp
++++ b/core/engine_server.cpp
+@@ -624,6 +624,7 @@
+             at = end + 1;
+         }
+     }
++#ifndef RAD_NO_LIQUID_D1
+     /* d1-2B's prompt settings and calibration (server/adapters/d1set.h); rad-convert writes them
+      * from the checkpoint's config.json, tokenizer and calibration.json. */
+     if (o.decision_type == "d1set") {
+@@ -659,6 +660,7 @@
+             RAD_WARN("d1set: no decision.d1set.specials; a state holding a special token's text "
+                      "will read as that token");
+     }
++#endif /* RAD_NO_LIQUID_D1 */
+     o.plugin_words = ranks_.empty() ? 0 : ranks_[0]->program.plugin_words;
+     RAD_TRY(chat_options(o));
+     o.control_vector_variant = cfg_.control_vector_variant;
+diff -urN a/core/server/adapters/clef.cpp b/core/server/adapters/clef.cpp
+--- a/core/server/adapters/clef.cpp
++++ b/core/server/adapters/clef.cpp
+@@ -6,7 +6,7 @@
+  * the ids of one piece: BPE over the joined text could merge across a span's edge.
+  */
+ #include "clef.h"
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "rad_clef.h"
+ 
+diff -urN a/core/server/adapters/decider.cpp b/core/server/adapters/decider.cpp
+--- a/core/server/adapters/decider.cpp
++++ b/core/server/adapters/decider.cpp
+@@ -1,7 +1,7 @@
+ /* decider.cpp -- see decider.h. Each function names the release code it rewrites. */
+ #include "decider.h"
+ 
+-#include "systemone.h"
++#include "decision_common.h"
+ #include "util/json.h"
+ 
+ #include <rad_decider.h>
+diff -urN a/core/server/adapters/decision_common.cpp b/core/server/adapters/decision_common.cpp
+--- a/core/server/adapters/decision_common.cpp
++++ b/core/server/adapters/decision_common.cpp
+@@ -0,0 +1,90 @@
++/* decision_common.cpp -- the decision adapters' shared helpers (decision_common.h). */
++#include "decision_common.h"
++
++#include "util/json.h"
++
++#include <algorithm>
++#include <cctype>
++#include <utility>
++#include <vector>
++
++namespace rad {
++namespace server {
++
++bool only_keys(const json& o, std::initializer_list<const char*> allowed, const std::string& path,
++               ApiError* err) {
++    for (const auto& kv : o.items()) {
++        bool ok = false;
++        for (const char* k : allowed) ok = ok || kv.key() == k;
++        if (!ok) {
++            *err = err_unsupported(path + kv.key(), "not a field of a System One request");
++            return false;
++        }
++    }
++    return true;
++}
++
++std::string py_json_dumps(const json& v) {
++    if (v.is_object()) {
++        std::string s = "{";
++        bool first = true;
++        for (const auto& kv : v.items()) {
++            if (!first) s += ", ";
++            first = false;
++            s += json(kv.key()).dump(-1, ' ', false, json::error_handler_t::replace) + ": " +
++                 py_json_dumps(kv.value());
++        }
++        return s + "}";
++    }
++    if (v.is_array()) {
++        std::string s = "[";
++        for (size_t i = 0; i < v.size(); ++i) s += (i ? ", " : "") + py_json_dumps(v[i]);
++        return s + "]";
++    }
++    return v.dump(-1, ' ', false, json::error_handler_t::replace);
++}
++
++namespace {
++
++/* The same tree with every object's members in byte order, which is code point order for
++ * UTF-8 keys: what Python's json.dumps(sort_keys=True) writes and the reference reads. This
++ * replaced a round trip through a sorted-key DOM. */
++json sorted_copy(const json& v) {
++    if (v.is_array()) {
++        json out = json::array();
++        for (const auto& e : v) out.push_back(sorted_copy(e));
++        return out;
++    }
++    if (v.is_object()) {
++        /* Members appended in sorted order rather than looked up by key: a lookup in an
++         * object is a scan, so filling by key made a large object quadratic. */
++        std::vector<std::pair<std::string, const json*>> order;
++        order.reserve(v.size());
++        for (auto it = v.begin(); it != v.end(); ++it) order.emplace_back(it.key(), &it.value());
++        std::sort(order.begin(), order.end(),
++                  [](const auto& a, const auto& b) { return a.first < b.first; });
++        json::object_t out;
++        out.reserve(order.size());
++        for (auto& kv : order) out.emplace_back(std::move(kv.first), sorted_copy(*kv.second));
++        return json(std::move(out));
++    }
++    return v;
++}
++
++}  /* namespace */
++
++std::string py_json_compact_sorted(const json& v) {
++    return sorted_copy(v).dump(-1, ' ', false, json::error_handler_t::replace);
++}
++
++bool blank_text(const std::string& s) {
++    return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c) != 0; });
++}
++
++ApiError err_left_out(const std::string& models, const std::string& option, const std::string& use) {
++    return err_not_implemented("this build leaves out " + models + "; build it with -D" + option +
++                               "=ON (Gentoo: USE=" + use + ")");
++}
++
++}  /* namespace server */
++}  /* namespace rad */
+diff -urN a/core/server/adapters/decision_common.h b/core/server/adapters/decision_common.h
+--- a/core/server/adapters/decision_common.h
++++ b/core/server/adapters/decision_common.h
+@@ -0,0 +1,30 @@
++/* decision_common.h -- what the decision adapters share: request checks, and JSON text as Python
++ * writes it. None of it is any one release's code. */
++#pragma once
++
++#include "server/oai.h"
++
++#include <initializer_list>
++#include <string>
++
++namespace rad {
++namespace server {
++
++/* Shared by the System One models (d1, clef, laya, mica), whose prompts render request JSON as
++ * their Python reference implementations do. */
++/* A key of `o` outside `allowed` is refused, named at `path`. */
++bool only_keys(const json& o, std::initializer_list<const char*> allowed, const std::string& path,
++               ApiError* err);
++/* json.dumps(v, ensure_ascii=False): the value's own key order, ", " and ": ". */
++std::string py_json_dumps(const json& v);
++/* json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":")). */
++std::string py_json_compact_sorted(const json& v);
++/* Empty or whitespace only, as Python's `not s.strip()`. */
++bool blank_text(const std::string& s);
++
++/* 501 for a model whose adapter this build leaves out, naming the CMake option and the Gentoo USE
++ * flag that bring it back. */
++ApiError err_left_out(const std::string& models, const std::string& option, const std::string& use);
++
++}  /* namespace server */
++}  /* namespace rad */
+diff -urN a/core/server/adapters/hsdecide.cpp b/core/server/adapters/hsdecide.cpp
+--- a/core/server/adapters/hsdecide.cpp
++++ b/core/server/adapters/hsdecide.cpp
+@@ -3,7 +3,7 @@
+  * the model was trained on exactly these pieces, each encoded on its own. */
+ #include "hsdecide.h"
+ 
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "util/json.h"
+ 
+diff -urN a/core/server/adapters/laya.cpp b/core/server/adapters/laya.cpp
+--- a/core/server/adapters/laya.cpp
++++ b/core/server/adapters/laya.cpp
+@@ -6,7 +6,7 @@
+  * always sits at its own option's first position.
+  */
+ #include "laya.h"
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "rad_laya.h"
+ 
+diff -urN a/core/server/adapters/mica.cpp b/core/server/adapters/mica.cpp
+--- a/core/server/adapters/mica.cpp
++++ b/core/server/adapters/mica.cpp
+@@ -6,7 +6,7 @@
+  * tests/mica_test.cpp compares this file with them.
+  */
+ #include "mica.h"
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "util/json.h"
+ 
+diff -urN a/core/server/adapters/readout_adjudex.cpp b/core/server/adapters/readout_adjudex.cpp
+--- a/core/server/adapters/readout_adjudex.cpp
++++ b/core/server/adapters/readout_adjudex.cpp
+@@ -5,7 +5,7 @@
+  * strings kept as they are.
+  */
+ #include "readout_template.h"
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "util/json.h"
+ 
+diff -urN a/core/server/adapters/readout.cpp b/core/server/adapters/readout.cpp
+--- a/core/server/adapters/readout.cpp
++++ b/core/server/adapters/readout.cpp
+@@ -4,7 +4,7 @@
+  */
+ #include "readout.h"
+ #include "readout_template.h"
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "util/json.h"
+ #include "mm/processor.h"
+@@ -43,6 +43,7 @@
+     return p;
+ }
+ 
++#ifndef RAD_NO_GLIDE
+ /* GLiDE's split_state: a state that is a list holding image parts becomes the text of its other
+  * parts (one as it is, several joined by newlines; a part that is neither text nor a string as
+  * JSON) and the parts' pictures. */
+@@ -75,6 +76,7 @@
+     *state = json(joined);
+     return RAD_OK;
+ }
++#endif /* RAD_NO_GLIDE */
+ 
+ /* The request's pictures, where its template's release takes them, decoded. A state's image parts
+  * are pictures only to GLiDE; to the other releases they are JSON like the rest of the state. */
+@@ -83,10 +85,12 @@
+                      ApiError* err) {
+     std::vector<std::string> urls;
+     std::string field = "images";
++#ifndef RAD_NO_GLIDE
+     if (t.images == ReadoutTemplate::kImagesInState) {
+         RAD_TRY(split_state(state, &urls, err));
+         field = "state";
+     }
++#endif
+     if (b.contains("images") && !b["images"].is_null()) {
+         const json& im = b["images"];
+         if (!im.is_array()) { *err = err_bad("images", "must be an array of data: URLs"); return RAD_E_INVAL; }
+@@ -132,6 +136,12 @@
+                           int64_t max_tokens, ReadoutRequest* out, ApiError* err) {
+     *out = ReadoutRequest{};
+     const ReadoutTemplate* t = find_template(s.tmpl);
++#ifdef RAD_NO_GLIDE
++    if (s.tmpl == "glide") {
++        *err = err_left_out("fastino's GLiDE models", "RAD_WITH_GLIDE", "glide");
++        return RAD_E_UNSUPPORTED;
++    }
++#endif
+     if (!t) {
+         *err = err_not_implemented("this container's readout template '" + s.tmpl +
+                                    "' is not one this server builds prompts for");
+diff -urN a/core/server/adapters/readout_glide.cpp b/core/server/adapters/readout_glide.cpp
+--- a/core/server/adapters/readout_glide.cpp
++++ b/core/server/adapters/readout_glide.cpp
+@@ -6,7 +6,7 @@
+  * read at the final "(" of "Answer: (".
+  */
+ #include "readout_template.h"
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "util/json.h"
+ 
+diff -urN a/core/server/adapters/readout_meteor.cpp b/core/server/adapters/readout_meteor.cpp
+--- a/core/server/adapters/readout_meteor.cpp
++++ b/core/server/adapters/readout_meteor.cpp
+@@ -5,7 +5,7 @@
+  * f32, which decision_config.json's readout_dtype says (rad-convert sets decision.readout.dtype).
+  */
+ #include "readout_template.h"
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "util/json.h"
+ 
+diff -urN a/core/server/adapters/readout_pplx.cpp b/core/server/adapters/readout_pplx.cpp
+--- a/core/server/adapters/readout_pplx.cpp
++++ b/core/server/adapters/readout_pplx.cpp
+@@ -5,7 +5,7 @@
+  * strings kept as they are. Locate questions are not served.
+  */
+ #include "readout_template.h"
+-#include "systemone.h"
++#include "decision_common.h"
+ 
+ #include "util/json.h"
+ 
+diff -urN a/core/server/adapters/systemone.cpp b/core/server/adapters/systemone.cpp
+--- a/core/server/adapters/systemone.cpp
++++ b/core/server/adapters/systemone.cpp
+@@ -214,79 +214,6 @@
+ 
+ }  /* namespace */
+ 
+-/* ---- shared by the System One models (systemone.h) */
+-
+-bool only_keys(const json& o, std::initializer_list<const char*> allowed, const std::string& path,
+-               ApiError* err) {
+-    for (const auto& kv : o.items()) {
+-        bool ok = false;
+-        for (const char* k : allowed) ok = ok || kv.key() == k;
+-        if (!ok) {
+-            *err = err_unsupported(path + kv.key(), "not a field of a System One request");
+-            return false;
+-        }
+-    }
+-    return true;
+-}
+-
+-std::string py_json_dumps(const json& v) {
+-    if (v.is_object()) {
+-        std::string s = "{";
+-        bool first = true;
+-        for (const auto& kv : v.items()) {
+-            if (!first) s += ", ";
+-            first = false;
+-            s += json(kv.key()).dump(-1, ' ', false, json::error_handler_t::replace) + ": " +
+-                 py_json_dumps(kv.value());
+-        }
+-        return s + "}";
+-    }
+-    if (v.is_array()) {
+-        std::string s = "[";
+-        for (size_t i = 0; i < v.size(); ++i) s += (i ? ", " : "") + py_json_dumps(v[i]);
+-        return s + "]";
+-    }
+-    return v.dump(-1, ' ', false, json::error_handler_t::replace);
+-}
+-
+-namespace {
+-
+-/* The same tree with every object's members in byte order, which is code point order for
+- * UTF-8 keys: what Python's json.dumps(sort_keys=True) writes and the reference reads. This
+- * replaced a round trip through a sorted-key DOM. */
+-json sorted_copy(const json& v) {
+-    if (v.is_array()) {
+-        json out = json::array();
+-        for (const auto& e : v) out.push_back(sorted_copy(e));
+-        return out;
+-    }
+-    if (v.is_object()) {
+-        /* Members appended in sorted order rather than looked up by key: a lookup in an
+-         * object is a scan, so filling by key made a large object quadratic. */
+-        std::vector<std::pair<std::string, const json*>> order;
+-        order.reserve(v.size());
+-        for (auto it = v.begin(); it != v.end(); ++it) order.emplace_back(it.key(), &it.value());
+-        std::sort(order.begin(), order.end(),
+-                  [](const auto& a, const auto& b) { return a.first < b.first; });
+-        json::object_t out;
+-        out.reserve(order.size());
+-        for (auto& kv : order) out.emplace_back(std::move(kv.first), sorted_copy(*kv.second));
+-        return json(std::move(out));
+-    }
+-    return v;
+-}
+-
+-}  /* namespace */
+-
+-std::string py_json_compact_sorted(const json& v) {
+-    return sorted_copy(v).dump(-1, ' ', false, json::error_handler_t::replace);
+-}
+-
+-bool blank_text(const std::string& s) {
+-    return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c) != 0; });
+-}
+-
+-
+ int parse_decision_request(const std::string& body, const OaiDeps& d, const OaiLimits& lim,
+                            const std::string& model_id, DecisionRequest* out, ApiError* err) {
+     *out = DecisionRequest{};
+diff -urN a/core/server/adapters/systemone.h b/core/server/adapters/systemone.h
+--- a/core/server/adapters/systemone.h
++++ b/core/server/adapters/systemone.h
+@@ -12,9 +12,9 @@
+  */
+ #pragma once
+ 
++#include "decision_common.h"
+ #include "server/oai.h"
+ 
+-#include <initializer_list>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -48,18 +48,6 @@
+ 
+ /* Parse and render. `max_ctx` bounds every question's prompt (one position stays free for the
+  * token the request samples and discards). */
+-/* Shared by the System One models (d1, clef, laya, mica), whose prompts render request JSON as
+- * their Python reference implementations do. */
+-/* A key of `o` outside `allowed` is refused, named at `path`. */
+-bool only_keys(const json& o, std::initializer_list<const char*> allowed, const std::string& path,
+-               ApiError* err);
+-/* json.dumps(v, ensure_ascii=False): the value's own key order, ", " and ": ". */
+-std::string py_json_dumps(const json& v);
+-/* json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":")). */
+-std::string py_json_compact_sorted(const json& v);
+-/* Empty or whitespace only, as Python's `not s.strip()`. */
+-bool blank_text(const std::string& s);
+-
+ int parse_decision_request(const std::string& body, const OaiDeps& d, const OaiLimits& lim,
+                            const std::string& model_id, DecisionRequest* out, ApiError* err);
+ 
+diff -urN a/core/server/server.cpp b/core/server/server.cpp
+--- a/core/server/server.cpp
++++ b/core/server/server.cpp
+@@ -7,8 +7,12 @@
+ #include "adapters/clef.h"
+ #include "adapters/decider.h"
+ #include <rad_decider.h>
++#ifndef RAD_NO_LIQUID_D1
+ #include "adapters/d1set.h"
+ #include <rad_d1set.h>
++#include "adapters/systemone.h"
++#endif
++#include "adapters/decision_common.h"
+ #include "front.h"
+ #include "adapters/hsdecide.h"
+ #include "adapters/laya.h"
+@@ -16,7 +20,6 @@
+ #include "adapters/mica.h"
+ #include "rad_laya.h"
+ #include "json_partial.h"
+-#include "adapters/systemone.h"
+ #include "rad_internal.h"
+ #include "text/tokenizer.h"
+ 
+@@ -2301,8 +2304,14 @@
+     if (opt_.decision_type == "mica") return handle_mica(req);
+     if (opt_.decision_type == "hsdecide") return handle_hsdecide(req);
+     if (opt_.decision_type == "decider") return handle_decider(req);
++#ifndef RAD_NO_LIQUID_D1
+     if (opt_.decision_type == "d1set") return handle_d1set(req);
+     if (opt_.decision_type != "d1")
++#else
++    if (opt_.decision_type == "d1" || opt_.decision_type == "d1set")
++        return error_response(err_left_out("Liquid AI's d1 models", "RAD_WITH_LIQUID_D1", "liquid-d1"),
++                              req.peer);
++#endif
+         return error_response(err_not_implemented(
+             "/v1/systemone serves a decision model; this container does not declare one "
+             "(convert d1 with --set decision.type=d1, clef with --set decision.type=clef; "
+@@ -2311,6 +2320,7 @@
+             "decision.type=readout, hs-decide-1-flash with --set decision.type=hsdecide)"),
+             req.peer);
+ 
++#ifndef RAD_NO_LIQUID_D1
+     DecisionRequest r;
+     ApiError err;
+     if (parse_decision_request(req.body, odeps_, lim_, opt_.model_id, &r, &err) < 0)
+@@ -2341,6 +2351,7 @@
+         { "model", opt_.model_id },
+         { "answers", std::move(answers) },
+         { "usage", { { "input_tokens", r.input_tokens }, { "output_tokens", 0 } } } }));
++#endif /* RAD_NO_LIQUID_D1 */
+ }
+ 
+ /* Shared submit/wait/cancel/retire/release lifecycle for the decision/scoring handlers
+@@ -2830,6 +2841,7 @@
+         { "usage", { { "expanded_input_tokens", r.expanded_tokens } } } }));
+ }
+ 
++#ifndef RAD_NO_LIQUID_D1
+ /* d1set (d1set.h): one engine request a packed sequence, the state then up to d1_set_size
+  * questions, each read whole in one pooled step (abi/rad_d1set.h). The plugin answers in the
+  * sequence's pooled row: each code slot's raw logits at its candidates. The readout, calibration
+@@ -2882,6 +2894,7 @@
+         { "answers", std::move(answers) },
+         { "usage", { { "input_tokens", r.input_tokens }, { "output_tokens", 0 } } } }));
+ }
++#endif /* RAD_NO_LIQUID_D1 */
+ 
+ HttpResponse Server::handle_models(const HttpRequest& req) {
+     const std::string id = req.param("id");
+diff -urN a/core/server/server.h b/core/server/server.h
+--- a/core/server/server.h
++++ b/core/server/server.h
+@@ -23,7 +23,9 @@
+ #include "adapters/readout.h"
+ #include "adapters/mica.h"
+ #include "adapters/decider.h"
++#ifndef RAD_NO_LIQUID_D1
+ #include "adapters/d1set.h"
++#endif
+ #include "liveview.h"
+ #include "metrics.h"
+ #include "oai.h"
+@@ -201,8 +203,10 @@
+     ReadoutSettings readout;
+     /* decider (roudone Decider-4B): the pointer head's biases and temperature (decision.decider.*). */
+     DeciderSettings decider;
++#ifndef RAD_NO_LIQUID_D1
+     /* d1set (LiquidAI d1-2B): its prompt settings and calibration (decision.d1set.*). */
+     D1SetSettings d1set;
++#endif
+     /* hsdecide: the release's request limit, from the container header
+      * (decision.hsdecide.max_request_tokens, written by rad-convert from decision.json). */
+     int64_t     hsdecide_max_request_tokens = 131072;
+@@ -441,7 +445,9 @@
+     HttpResponse handle_laya(const HttpRequest& req);
+     HttpResponse handle_readout(const HttpRequest& req);
+     HttpResponse handle_decider(const HttpRequest& req);
++#ifndef RAD_NO_LIQUID_D1
+     HttpResponse handle_d1set(const HttpRequest& req);
++#endif
+     HttpResponse handle_mica(const HttpRequest& req);
+     HttpResponse handle_hsdecide(const HttpRequest& req);
+     std::optional<HttpResponse> run_scoring_requests(
+diff -urN a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -53,7 +53,7 @@
+     hf_model_test lora_ops_test lora_test quant_algo_test quant_ggml_test quant_m2xfp_test
+     quant_test radfile_keep_test recipe_test torch_zip_test)
+ set(RAD_SUITE_MISC_TESTS
+-    clef_test history_test hsdecide_test inkling2_vision_test kandinsky6sr_test laya_test mica_test
++    clef_test decision_common_test history_test hsdecide_test inkling2_vision_test kandinsky6sr_test laya_test mica_test
+     mm_test mtp_couple_plan_test projection_test seedvr2_parity_test spechub_accept_test
+     spechub_cooperative_test spechub_couple_test spechub_dflash_couple_test)
+ set(RAD_SUITE_SERVER_TESTS
+@@ -75,6 +75,10 @@
+ set(RAD_SUITE_R4D_HOST_TESTS
+     relayout_parity_test relayout_iqr_test)
+ 
++if(NOT RAD_WITH_LIQUID_D1)
++  list(REMOVE_ITEM RAD_SUITE_CORE_TESTS systemone_test)
++endif()
++
+ set(RAD_GROUPED_TESTS
+     ${RAD_SUITE_CORE_TESTS} ${RAD_SUITE_TEXT_TESTS} ${RAD_SUITE_FORMAT_TESTS}
+     ${RAD_SUITE_MISC_TESTS} ${RAD_SUITE_SERVER_TESTS} ${RAD_SUITE_SCHED_TESTS}
+@@ -403,6 +407,9 @@
+ endif()
+ 
+ file(GLOB RAD_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp)
++if(NOT RAD_WITH_LIQUID_D1)
++  list(FILTER RAD_TESTS EXCLUDE REGEX "/systemone_test\\.cpp$")
++endif()
+ if(NOT RAD_HIP_FOUND)
+   list(FILTER RAD_TESTS EXCLUDE REGEX "/(dspark|attn_rel|vsa|gdp|sdsa)_device_test\\.cpp$")
+ endif()
+diff -urN a/tests/decision_common_test.cpp b/tests/decision_common_test.cpp
+--- a/tests/decision_common_test.cpp
++++ b/tests/decision_common_test.cpp
+@@ -0,0 +1,81 @@
++/* decision_common_test.cpp -- what the decision adapters share (core/server/adapters/decision_common.h),
++ * and the refusal of a model whose adapter the build leaves out (RAD_WITH_LIQUID_D1, RAD_WITH_GLIDE).
++ *
++ * The expected JSON is what CPython 3.14's json.dumps writes for the same value.
++ */
++#include "server_fakes.h"
++
++#include "server/adapters/decision_common.h"
++#include "server/adapters/readout.h"
++
++TEST(python_json_text_is_byte_for_byte_pythons) {
++    const json v = json::parse(
++        R"({"z": 1, "a\"\\/": "tab\t nl\n cr\r bs\b ff\f nul\u0000 del\u007f", "é": ["ü", "日本", "\ud83d\ude00"],)"
++        R"( "n": [0, -7, 1.0, 2.5, -0.1, 1e-07, 18446744073709551615], "B": {}, "b": [], "t": [true, false, null]})");
++    CHECK_EQ(py_json_dumps(v),
++             std::string("{\"z\": 1, \"a\\\"\\\\/\": \"tab\\t nl\\n cr\\r bs\\b ff\\f nul\\u0000 del\x7f\", "
++                         "\"é\": [\"ü\", \"日本\", \"😀\"], "
++                         "\"n\": [0, -7, 1.0, 2.5, -0.1, 1e-07, 18446744073709551615], "
++                         "\"B\": {}, \"b\": [], \"t\": [true, false, null]}"));
++    CHECK_EQ(py_json_compact_sorted(v),
++             std::string("{\"B\":{},\"a\\\"\\\\/\":\"tab\\t nl\\n cr\\r bs\\b ff\\f nul\\u0000 del\x7f\","
++                         "\"b\":[],\"n\":[0,-7,1.0,2.5,-0.1,1e-07,18446744073709551615],"
++                         "\"t\":[true,false,null],\"z\":1,\"é\":[\"ü\",\"日本\",\"😀\"]}"));
++    CHECK_EQ(py_json_compact_sorted(json::parse(R"([{"b": {"d": 1, "c": 2}, "a": 0}])")),
++             std::string(R"([{"a":0,"b":{"c":2,"d":1}}])"));
++}
++
++TEST(blank_text_and_unknown_keys) {
++    CHECK(blank_text(""));
++    CHECK(blank_text(" \t\n\v\f\r"));
++    CHECK(!blank_text(" x "));
++    CHECK(!blank_text("é"));
++    ApiError e;
++    CHECK(only_keys(json::parse(R"({"a": 1})"), { "a", "b" }, "q.", &e));
++    CHECK(!only_keys(json::parse(R"({"a": 1, "c": 2})"), { "a", "b" }, "q.", &e));
++    CHECK_EQ(e.param, "q.c");
++}
++
++#ifdef RAD_NO_LIQUID_D1
++/* Neither d1 protocol falls through to another adapter or reaches the engine. */
++TEST(a_d1_container_is_refused_by_a_build_without_it) {
++    for (const char* type : { "d1", "d1set" })
++        for (const char* path : { "/v1/systemone", "/v1/decisions" }) {
++            FakeScheduler sched;
++            FakeTokenizer tok;
++            Deps d;
++            d.sched = &sched;
++            d.tok = &tok;
++            ServerOptions o;
++            o.model_id = "m";
++            o.decision_type = type;
++            Server srv(d, o);
++            const HttpResponse r = srv.router().call("POST", path,
++                R"({"state": "s", "questions": {"q": {"type": "noul", "instructions": "x"}}})");
++            CHECK_EQ(r.status, 501);
++            CHECK(r.body.find("USE=liquid-d1") != std::string::npos);
++            CHECK(sched.submitted.empty());
++        }
++}
++#endif
++
++#ifdef RAD_NO_GLIDE
++TEST(a_glide_container_is_refused_by_a_build_without_it) {
++    FakeTokenizer tok;
++    OaiDeps d;
++    d.tok = &tok;
++    OaiLimits l;
++    l.model_id = "m";
++    ReadoutSettings s;
++    s.tmpl = "glide";
++    s.codes.assign(255, "A");
++    ReadoutRequest r;
++    ApiError e;
++    CHECK_EQ(parse_readout_request(R"({"state": "s", "questions": {"q": {"type": "noul"}}})", d, l, "m",
++                                   s, 4096, &r, &e), RAD_E_UNSUPPORTED);
++    CHECK_EQ(e.status, 501);
++    CHECK(e.message.find("USE=glide") != std::string::npos);
++}
++#endif
++
++RAD_TEST_MAIN()
+diff -urN a/tests/laya_test.cpp b/tests/laya_test.cpp
+--- a/tests/laya_test.cpp
++++ b/tests/laya_test.cpp
+@@ -12,7 +12,7 @@
+ #include "text/tokenizer.h"
+ 
+ #include "rad_laya.h"
+-#include "server/adapters/systemone.h"
++#include "server/adapters/decision_common.h"
+ 
+ #include "util/json.h"
+ 
+diff -urN a/tests/readout_decision_test.cpp b/tests/readout_decision_test.cpp
+--- a/tests/readout_decision_test.cpp
++++ b/tests/readout_decision_test.cpp
+@@ -63,6 +63,7 @@
+     return tiny::write_text(dir + "/decision_config.json", c.dump(2));
+ }
+ 
++#ifndef RAD_NO_GLIDE
+ double prob(const json& a, const std::string& key) {
+     return a.at("type") == "noul" ? (key == "true" ? a.at("noul").get<double>()
+                                                    : 1.0 - a.at("noul").get<double>())
+@@ -166,14 +167,96 @@
+ 
+     CHECK_EQ(s.stop(), 0);
+ }
++#endif /* RAD_NO_GLIDE */
+ 
+ }  /* namespace */
+ 
++#ifndef RAD_NO_GLIDE
+ TEST(a_readout_container_answers_as_glide_does) { check_variant("plain", false); }
+ 
+ TEST(a_readout_container_with_recurrent_depth_answers_as_glide_does) {
+     check_variant("midloop", true);
+ }
++#else
++/* A build without GLiDE converts neither form of it, and says which option brings it back. */
++TEST(a_glide_convert_is_refused_by_a_build_without_it) {
++    for (bool midloop : { false, true }) {
++        tiny::TempDir dir{ "readout" };
++        REQUIRE(dir.ok());
++        const std::string ck = dir / "readout-tiny";
++        REQUIRE_EQ(mkdir(ck.c_str(), 0755), 0);
++        REQUIRE(write_tiny_readout(ck, 11, midloop));
++        std::string log;
++        CHECK(tiny::run({ RAD_E2E_CONVERT, ck, "-o", dir / "glide.rad", "--arch", "readout", "--set",
++                          "decision.type=readout" }, engine_env(), &log, 300) != 0);
++        CHECK(log.find("USE=glide") != std::string::npos);
++    }
++}
++
++/* The plugin serves the other releases without GLiDE, and rad-convert refuses to write GLiDE's
++ * recurrent depth. The plugin's own refusal of such a container is not tested here. */
++TEST(a_build_without_glide_serves_meteor_and_refuses_recurrent_depth) {
++    tiny::TempDir dir{ "readout" };
++    REQUIRE(dir.ok());
++    const std::string ck = dir / "readout-tiny";
++    REQUIRE_EQ(mkdir(ck.c_str(), 0755), 0);
++    REQUIRE(write_tiny_readout(ck, 11, false));
++    std::ifstream cf(ck + "/decision_config.json");
++    json c = json::parse(cf);
++    c.erase("prompt_format");
++    REQUIRE(tiny::write_text(ck + "/decision_config.json", c.dump(2)));
++    const std::vector<std::string> args = { RAD_E2E_CONVERT, ck, "--arch", "readout",
++                                            "--set", "decision.type=readout",
++                                            "--set", "decision.readout.template=meteor" };
++    std::string log;
++    auto convert = [&](const std::string& out, const std::vector<std::string>& more) {
++        std::vector<std::string> a = args;
++        a.insert(a.end(), { "-o", out });
++        a.insert(a.end(), more.begin(), more.end());
++        const int st = tiny::run(a, engine_env(), &log, 300);
++        if (st != 0) fprintf(stderr, "    rad-convert exited %d:\n%s\n", st, tail(log).c_str());
++        return st;
++    };
++    const std::vector<std::string> small = { "--max-num-seqs", "4", "--max-model-len", "2048",
++                                             "--max-num-batched-tokens", "2048" };
++    REQUIRE_EQ(convert(dir / "meteor.rad", {}), 0);
++    Server s;
++    REQUIRE(s.start(dir / "meteor.rad", small));
++    int status = 0;
++    const json a = call(s.port, "POST", "/v1/systemone",
++                        json::parse(R"({"state": "s", "questions": {"q": {"type": "noul", "instructions": "x"}}})"),
++                        &status);
++    if (status != 200) fprintf(stderr, "    %s\n", a.dump().c_str());
++    CHECK_EQ(status, 200);
++    CHECK_EQ(s.stop(), 0);
++
++    // rad-convert refuses recurrent depth itself, so this build cannot write such a model for the
++    // server to refuse.
++    CHECK(convert(dir / "deep.rad", { "--set", "decision.readout.midloop.blocks=2-3",
++                                      "--set", "decision.readout.midloop.passes=2" }) != 0);
++    CHECK(log.find("USE=glide") != std::string::npos);
++}
++#endif /* RAD_NO_GLIDE */
++
++#ifdef RAD_NO_LIQUID_D1
++TEST(a_d1_convert_is_refused_by_a_build_without_it) {
++    tiny::TempDir dir{ "readout" };
++    REQUIRE(dir.ok());
++    const std::string ck = dir / "tiny";
++    REQUIRE_EQ(mkdir(ck.c_str(), 0755), 0);
++    REQUIRE(write_tiny_readout(ck, 11, false));
++    for (const char* type : { "d1", "d1set" }) {
++        std::string log;
++        CHECK(tiny::run({ RAD_E2E_CONVERT, ck, "-o", dir / "d1.rad", "--set",
++                          std::string("decision.type=") + type }, engine_env(), &log, 300) != 0);
++        CHECK(log.find("USE=liquid-d1") != std::string::npos);
++    }
++    std::string log;
++    CHECK(tiny::run({ RAD_E2E_CONVERT, ck, "-o", dir / "d1.rad", "--arch", "d1set" },
++                    engine_env(), &log, 300) != 0);
++    CHECK(log.find("USE=liquid-d1") != std::string::npos);
++}
++#endif
+ 
+ /* A container that keeps its qwen35 id would load the trunk with no readout, so the convert
+  * refuses it, as it refuses a decision_config.json in a mode this plugin does not serve. */
+diff -urN a/tests/readout_test.cpp b/tests/readout_test.cpp
+--- a/tests/readout_test.cpp
++++ b/tests/readout_test.cpp
+@@ -9,7 +9,9 @@
+ 
+ namespace rad {
+ namespace server {
++#ifndef RAD_NO_GLIDE
+ extern const ReadoutTemplate kReadoutGlide;
++#endif
+ extern const ReadoutTemplate kReadoutPplx;
+ extern const ReadoutTemplate kReadoutAdjudex;
+ extern const ReadoutTemplate kReadoutMeteor;
+@@ -18,12 +20,15 @@
+ 
+ /* Naming each template links its file, whose static initialiser registers it. */
+ TEST(readout_templates_are_registered) {
++#ifndef RAD_NO_GLIDE
+     CHECK_EQ(std::string(kReadoutGlide.name), std::string("glide"));
++#endif
+     CHECK_EQ(std::string(kReadoutPplx.name), std::string("pplx"));
+     CHECK_EQ(std::string(kReadoutAdjudex.name), std::string("adjudex"));
+     CHECK_EQ(std::string(kReadoutMeteor.name), std::string("meteor"));
+ }
+ 
++#ifndef RAD_NO_GLIDE
+ /* glide/prompt.py's Prompter.text, its options_for and as_text; the wrapper GLiDE's tokenizer
+  * renders at enable_thinking, reasoning_effort medium, and the "(" the readout is read at. */
+ TEST(glide_prompts_are_the_releases) {
+@@ -74,19 +79,27 @@
+     CHECK(readout_answer(*find(r, "tone"), row, s, &a, &e) != RAD_OK);
+ }
+ 
++#endif /* RAD_NO_GLIDE */
++
+ /* What every template refuses before a prompt: no state, an unknown type, more options than codes,
+  * a picture with no tower, a prompt past the step. */
+ TEST(readout_requests_are_refused_by_name) {
+     ReadoutRequest r;
+     ApiError e;
++#ifndef RAD_NO_GLIDE
+     const ReadoutSettings s = settings("glide");
++#else
++    const ReadoutSettings s = settings("meteor");
++#endif
+     CHECK(parse(R"({"questions": {"q": {"type": "noul"}}})", s, &r, &e) != RAD_OK);
+     CHECK(parse(R"({"state": "x", "questions": {"q": {"type": "rank"}}})", s, &r, &e) != RAD_OK);
+     json many = json::parse(R"({"state": "x", "questions": {"q": {"type": "choice"}}})");
+     for (int i = 0; i < 256; ++i) many["questions"]["q"]["criteria"]["o" + std::to_string(i)] = nullptr;
+     CHECK(parse(many.dump(), s, &r, &e) != RAD_OK);
++#ifndef RAD_NO_GLIDE   /* only GLiDE reads pictures in the state */
+     CHECK(parse(R"({"state": [{"type": "image_url", "image_url": {"url": "data:,"}}],
+                     "questions": {"q": {"type": "noul"}}})", s, &r, &e) == RAD_E_UNSUPPORTED);
++#endif
+     CHECK(parse(R"({"state": "x", "images": ["data:,"], "questions": {"q": {"type": "noul"}}})", s,
+                 &r, &e) == RAD_E_UNSUPPORTED);
+     CHECK(parse(R"({"state": "x", "questions": {"q": {"type": "noul"}}})", s, &r, &e, 16) != RAD_OK);
+diff -urN a/tools/rad_convert.cpp b/tools/rad_convert.cpp
+--- a/tools/rad_convert.cpp
++++ b/tools/rad_convert.cpp
+@@ -779,6 +779,14 @@
+      * and in the engine both read RadModelMeta from the container header, so the value holds for
+      * both. */
+     for (const auto& kv : set_kv) meta.set(kv.first, kv.second);
++#ifdef RAD_NO_LIQUID_D1
++    if (const char* dt = meta.get("decision.type");
++        dt && (!std::strcmp(dt, "d1") || !std::strcmp(dt, "d1set"))) {
++        RAD_ERR("this build leaves out Liquid AI's d1 models; build it with "
++                "-DRAD_WITH_LIQUID_D1=ON (Gentoo: USE=liquid-d1)");
++        return 1;
++    }
++#endif
+     if (const char* dt = meta.get("decision.type"); dt && !std::strcmp(dt, "clef") &&
+                                                      clef_metadata(in, config_dir, ck, meta) < 0)
+         return 1;
+diff -urN a/tools/rad_decision_meta.cpp b/tools/rad_decision_meta.cpp
+--- a/tools/rad_decision_meta.cpp
++++ b/tools/rad_decision_meta.cpp
+@@ -153,6 +153,7 @@
+     /* Meteor multiplies in f32 (`readout_dtype`); the others run the Linear in the model's bf16. */
+     meta.set("decision.readout.dtype",
+              c.value("readout_dtype", std::string("bfloat16")) == "float32" ? "f32" : "bf16");
++#ifndef RAD_NO_GLIDE
+     if (c.contains("midloop") && !c["midloop"].is_null()) {
+         const Json& ml = c["midloop"];
+         if (!ml.is_object() || ml.value("strategy", std::string("euler")) != "euler" ||
+@@ -179,6 +180,11 @@
+         meta.set("decision.readout.midloop.blocks", bs);
+         meta.set("decision.readout.midloop.passes", std::to_string(ml.value("passes", 1)));
+     }
++#else
++    if (c.contains("midloop") && !c["midloop"].is_null())
++        return bad("this build leaves out fastino's GLiDE models; build it with "
++                   "-DRAD_WITH_GLIDE=ON (Gentoo: USE=glide)");
++#endif
+     /* GLiDE names its prompt in `prompt_format` and d3 its release in `format_id` (or `prompt`
+      * `d3`); another release's template is given with --set. */
+     if (!meta.get("decision.readout.template")) {
+@@ -192,6 +198,11 @@
+             return bad("names no prompt this converter knows: --set decision.readout.template=NAME, "
+                        "a template the server has (core/server/adapters/readout_NAME.cpp)");
+     }
++#ifdef RAD_NO_GLIDE
++    if (!std::strcmp(meta.get("decision.readout.template"), "glide"))
++        return bad("this build leaves out fastino's GLiDE models; build it with "
++                   "-DRAD_WITH_GLIDE=ON (Gentoo: USE=glide)");
++#endif
+     /* Meteor, Adjudex and pplx-decider save the bare Qwen3_5Model: `language_model.*` and
+      * `visual.*` where the qwen35 trunk reads the full model's `model.` names. */
+     if (!ck.find("model.language_model.embed_tokens.weight") &&
