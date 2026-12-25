@@ -6,9 +6,18 @@ user.  `strata-setup` runs the upstream installer as that user in
 packaged mode (`STRATA_STATE_DIR=/var/lib/strata`): it writes
 `/var/lib/strata/strata-<tag>.json`, puts model data in
 `/var/lib/strata/data`, and never runs pip, downloads an engine, or
-compiles one.  It never starts the server either; `systemctl enable
---now strata@<tag>` does.  `strata@<tag>.service` serves that config on
-the port it records (8095 for a new install) and logs to the journal.
+compiles one.  It never starts the server either: a run that ends with
+exit code 0 prints `systemctl enable --now strata@<tag>.service` for
+each config it wrote, and that command starts it.  A run that fails or
+writes no config (`--check`, for example) prints none, and so does
+`setup.py` run with `STRATA_STATE_DIR` set to any folder other than
+`/var/lib/strata`, the only one the unit reads.
+`strata@<tag>.service` serves that config on the port it records (8095
+for a new install) and logs to the journal.  The tag goes into the
+unit name as it is, without `systemd-escape`.  Setup's own tags hold
+only lower-case letters, digits, `.`, `_`, and `-`.  For a config whose
+tag a unit name cannot hold, setup prints a note to rename the file
+instead.
 
 The example drop-ins named below are installed uncompressed in
 `/usr/share/doc/strata-<version>/examples/`.  Copy one to
@@ -121,12 +130,18 @@ With `USE=hipblaslt` the engine uses hipBLASLt for the dense matrix
 products of the prompt and installs upstream's tuning tables in
 `/usr/lib/strata/engine/tuning`.  It loads the table for its GPU and
 the running hipBLASLt version by itself on RDNA 3 cards (gfx11, Strix
-Halo included).  Upstream measured a 128K-token prompt 82% faster with
-it on an RX 7900 XTX.  Set `Environment=STRATA_HIPBLASLT_TABLE=off` in
-a drop-in to turn that off.  RDNA 4 cards (gfx12) load no table by
-default; `Environment=STRATA_HIPBLASLT_TABLE=on` turns it on, but
-upstream ships no gfx12 table for hipBLASLt 1.4 (ROCm 10.1).  A card or
-hipBLASLt version without a table falls back to plain hipBLAS.
+Halo included) and on a Radeon AI PRO R9700.  The engine takes a card
+for an R9700 when it is a discrete gfx1201 with at least 30 GiB and 64
+or 32 compute units, and loads the table there in its default R9700
+fast mode: `STRATA_R9700_Q4` and `STRATA_R9700_Q4_EXACT` unset, and
+`STRATA_R9700_Q4_PF_LT` not `0`.  Upstream measured a 128K-token prompt
+82% faster with it on an RX 7900 XTX.  Set
+`Environment=STRATA_HIPBLASLT_TABLE=off` in a drop-in to turn that off.
+Other RDNA 4 cards (gfx12) load no table by default;
+`Environment=STRATA_HIPBLASLT_TABLE=on` turns it on.  Upstream ships no
+gfx12 table for hipBLASLt 1.4 (ROCm 10.1), so with it every gfx12 card,
+the R9700 included, runs without one.  A card or hipBLASLt version
+without a table falls back to plain hipBLAS.
 
 ## Models with their own engine
 
@@ -176,9 +191,15 @@ enforced.  Base policy 2.20260922 and later label `/dev/kfd`, the ROCm
 compute node, as `xserver_misc_device_t`, which `strata_t` may open.
 Older base policies leave it `device_t`, so `selinux-strata` versions
 for them label it `hsa_device_t` (the type Fedora uses) themselves.
-There, unconfined users keep ROCm access, but confined user domains
-such as `staff_t` and `user_t` lose it.  Two labels for one path fail
-the policy load, so those versions block newer base policies.  Upgrade
+There `unconfined_t` reaches `/dev/kfd`, but no rule in the base policy
+or `selinux-strata` lets a confined user domain such as `staff_t` or
+`user_t` open `hsa_device_t` or `device_t`.  On 2.20260922 those
+domains may open `/dev/kfd` as `xserver_misc_device_t` through the
+xserver module (`sec-policy/selinux-xserver`), which the base policy
+does not include.  That module also gives them `/dev/dri`, but only
+with its `xserver_allow_dri` boolean, which is off by default.  Two
+labels for one path fail the policy load, so the `selinux-strata`
+versions for the older bases block newer base policies.  Upgrade
 `selinux-base-policy` and `selinux-strata` in one `emerge`.  The new
 base merges first and its load fails while the older strata module
 still labels `/dev/kfd`; the newer `selinux-strata` then reloads every
