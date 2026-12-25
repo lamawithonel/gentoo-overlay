@@ -20,8 +20,9 @@ S="${WORKDIR}/Strata-${PV}"
 # The engine (C++/HIP) is engine/; the server and setup are terminal/.
 CMAKE_USE_DIR="${S}/engine"
 
-# OFL-1.1: the web UI's font
-LICENSE="MIT OFL-1.1"
+# OFL-1.1: the web UI's font.  BSD: the zstd decoder in engine/third_party/zstd-dec, which
+# the Inkling-2-Mini and NemoChonk engines always link.
+LICENSE="MIT OFL-1.1 inkling? ( BSD ) nemochonk? ( BSD )"
 SLOT="0"
 KEYWORDS="~amd64"
 
@@ -35,12 +36,16 @@ ROCM_USEDEP=${ROCM_USEDEP%,}
 # 10.1; the engine calls it only with a tuning table, and upstream ships
 # none for those three archs.
 HIPBLASLT_USEDEP="amdgpu_targets_gfx1100(-)?,amdgpu_targets_gfx1101(-)?,amdgpu_targets_gfx1151(-)?,amdgpu_targets_gfx1200(-)?,amdgpu_targets_gfx1201(-)?"
+# Engine programs of their own: flag <name> installs /usr/lib/strata/engine/strata-<name>,
+# which setup runs for that model when engine/BUILD.json lists it in "engines".
+STRATA_ENGINES=( dsv41 glimmer hy4 inkling ling32 nemochonk )
 
 IUSE="
 	${AMDGPU_OFFICIAL[*]/#/+amdgpu_targets_} ${AMDGPU_UNOFFICIAL[*]/#/amdgpu_targets_}
 	cpu_flags_x86_avx cpu_flags_x86_avx2 cpu_flags_x86_bmi2 cpu_flags_x86_f16c
 	cpu_flags_x86_fma3 cpu_flags_x86_popcnt cpu_flags_x86_sse4_2
 	default-offline hipblaslt +rocm selinux test vision
+	${STRATA_ENGINES[*]}
 "
 # The engine's lowest CPU floor (STRATA_ISA_FLOOR=none) is SSE4.2 + POPCNT.
 REQUIRED_USE="
@@ -70,6 +75,20 @@ DEPEND="
 		sci-libs/rocBLAS:=[${ROCM_USEDEP}]
 		hipblaslt? ( sci-libs/hipBLASLt:=[${HIPBLASLT_USEDEP}] )
 	)
+	hy4? ( app-arch/zstd:= )
+	ling32? ( app-arch/zstd:= )
+"
+# The r2 revisions of both policy versions are the first to label the engine programs.
+SELINUX_ENGINES_RDEPEND="
+	selinux? (
+		|| (
+			>=sec-policy/selinux-strata-2.20260922_p1-r2
+			(
+				>=sec-policy/selinux-strata-2.20260616_p1-r2
+				<sec-policy/selinux-strata-2.20260922_p1
+			)
+		)
+	)
 "
 RDEPEND="
 	${DEPEND}
@@ -79,6 +98,12 @@ RDEPEND="
 	acct-user/strata
 	sci-ml/huggingface_hub
 	selinux? ( >=sec-policy/selinux-strata-2.20260616_p1-r1 )
+	dsv41? ( ${SELINUX_ENGINES_RDEPEND} )
+	glimmer? ( ${SELINUX_ENGINES_RDEPEND} )
+	hy4? ( ${SELINUX_ENGINES_RDEPEND} )
+	inkling? ( ${SELINUX_ENGINES_RDEPEND} )
+	ling32? ( ${SELINUX_ENGINES_RDEPEND} )
+	nemochonk? ( ${SELINUX_ENGINES_RDEPEND} )
 "
 BDEPEND="
 	${PYTHON_DEPS}
@@ -91,6 +116,8 @@ BDEPEND="
 PATCHES=(
 	"${FILESDIR}"/${PN}-0.2.41-packaged-mode.patch
 	"${FILESDIR}"/${PN}-0.2.41-clang23-wmma-bf16.patch
+	"${FILESDIR}"/${PN}-0.2.41-hy4-isa-floor.patch
+	"${FILESDIR}"/${PN}-0.2.41-ling32-isa-floor.patch
 )
 
 EPYTEST_PLUGINS=()
@@ -134,6 +161,45 @@ _strata_vision_configure() {
 	cmake_src_configure
 }
 
+# Configure an engine program whose CMake root is engine/<root> in ${WORKDIR}/engine-<name>.
+# Usage: _strata_engine_configure <name> <root> [cmake args...]
+_strata_engine_configure() {
+	local BUILD_DIR="${WORKDIR}"/engine-${1} CMAKE_USE_DIR="${S}"/engine/${2}
+	shift 2
+	local mycmakeargs=(
+		-DCMAKE_HIP_COMPILER="$(tc-getHIPCXX)"
+		"${@}"
+	)
+	cmake_src_configure
+}
+
+# Where the build leaves the engine program strata-<name>.
+# Usage: _strata_engine_program <name>
+_strata_engine_program() {
+	case ${1} in
+		dsv41|hy4) echo "${BUILD_DIR}"/strata-${1} ;;
+		glimmer|ling32|nemochonk) echo "${WORKDIR}"/engine-${1}/strata-${1} ;;
+		inkling) echo "${BUILD_DIR}"/src/inkling2/strata-inkling ;;
+		*) die "no engine program named strata-${1}" ;;
+	esac
+}
+
+# Inkling-2-Mini's CMake links OpenMP only when it finds it; the flag requires it.
+_strata_check_openmp() {
+	if [[ ${MERGE_TYPE} != binary ]] && use inkling; then
+		tc-check-openmp
+	fi
+}
+
+pkg_pretend() {
+	_strata_check_openmp
+}
+
+pkg_setup() {
+	_strata_check_openmp
+	python-single-r1_pkg_setup
+}
+
 src_configure() {
 	local floor=$(_strata_isa_floor)
 	local archs=$(get_amdgpu_flags)
@@ -146,6 +212,12 @@ src_configure() {
 		-DCMAKE_HIP_ARCHITECTURES="${archs%;}"
 		-DCMAKE_HIP_COMPILER="$(tc-getHIPCXX)"
 		$(cmake_use_find_package hipblaslt hipblaslt)
+		# engine programs in this tree; upstream turns Inkling-2-Mini on by default
+		-DSTRATA_BUILD_INKLING=$(usex inkling)
+		-DSTRATA_BUILD_INKLING2=$(usex inkling)
+		$(usev inkling -DCMAKE_REQUIRE_FIND_PACKAGE_OpenMP=ON)
+		-DSTRATA_BUILD_DSV41=$(usex dsv41)
+		-DSTRATA_BUILD_HY4=$(usex hy4)
 	)
 	if [[ ${floor} == portable ]]; then
 		mycmakeargs+=( -DSTRATA_PORTABLE=ON )
@@ -153,6 +225,33 @@ src_configure() {
 		mycmakeargs+=( -DSTRATA_ISA_FLOOR=${floor} )
 	fi
 	cmake_src_configure
+
+	# The standalone engine roots.  Glimmer and NemoChonk have no STRATA_ISA_FLOOR: their base
+	# files get no AVX2 flags, and they pick their AVX2 and AVX-512 files at run time.
+	if use glimmer; then
+		_strata_engine_configure glimmer src/glimmer \
+			-DSTRATA_ENABLE_HIP=ON \
+			-DSTRATA_ENABLE_CUDA=OFF \
+			-DSTRATA_BUILD_TESTS=OFF \
+			-DCMAKE_HIP_ARCHITECTURES="${archs%;}"
+	fi
+	if use ling32; then
+		local ling32_args=(
+			-DLING32_HIP=ON
+			-DLING32_HIP_ARCH="${archs%;}"
+			-DLING32_VENDORED_ZSTD=OFF
+		)
+		# the root build's floor; strata-0.2.41-ling32-isa-floor.patch drops -mavx2 with it
+		if [[ ${floor} != portable ]]; then
+			ling32_args+=( -DSTRATA_ISA_FLOOR=${floor} )
+		fi
+		_strata_engine_configure ling32 src/ling32 "${ling32_args[@]}"
+	fi
+	if use nemochonk; then
+		# hip/, not its parent: the parent's NEMOCHONK_HIP route links CUDA libraries
+		_strata_engine_configure nemochonk src/nemochonk/hip \
+			-DNC_HIP_ARCH="${archs%;}"
+	fi
 
 	if use vision; then
 		# setup.py builds both: the CPU reader is the HIP reader's fallback
@@ -166,7 +265,18 @@ src_configure() {
 }
 
 src_compile() {
-	cmake_src_compile strata
+	cmake_src_compile strata $(usev dsv41 strata-dsv41) $(usev hy4 strata-hy4) \
+		$(usev inkling strata-inkling)
+	if use glimmer; then
+		BUILD_DIR="${WORKDIR}"/engine-glimmer cmake_src_compile strata-glimmer
+	fi
+	if use ling32; then
+		BUILD_DIR="${WORKDIR}"/engine-ling32 cmake_src_compile strata-ling32
+	fi
+	if use nemochonk; then
+		# ncx's OUTPUT_NAME is strata-nemochonk, the program setup runs
+		BUILD_DIR="${WORKDIR}"/engine-nemochonk cmake_src_compile ncx
+	fi
 	if use vision; then
 		local d
 		for d in cpu hip; do
@@ -257,6 +367,14 @@ src_install() {
 
 	exeinto ${root}/engine
 	doexe "${BUILD_DIR}"/strata
+	local engine engines=
+	for engine in "${STRATA_ENGINES[@]}"; do
+		if use ${engine}; then
+			doexe "$(_strata_engine_program ${engine})"
+			engines+=", \"strata-${engine}\""
+		fi
+	done
+	engines=", \"engines\": [${engines#, }]"
 	archs=${archs%;}
 	archs=\"${archs//;/\", \"}\"
 	local vision=
@@ -265,9 +383,9 @@ src_install() {
 		vision=", \"vision\": \"gpu\", \"vision_archs\": [${archs}]"
 		vision+=", \"vision_gpu\": \"strata-vision-hip\", \"vision_cpu\": \"strata-vision\""
 	fi
-	local version=$(_strata_engine_version)
+	local floor=$(_strata_isa_floor) version=$(_strata_engine_version)
 	cat > "${T}"/BUILD.json <<-EOF || die
-		{"backend": "hip", "archs": [${archs}], "isa_floor": "$(_strata_isa_floor)", "version": "${version}"${vision}}
+		{"backend": "hip", "archs": [${archs}], "isa_floor": "${floor}", "version": "${version}"${engines}${vision}}
 	EOF
 	insinto ${root}/engine
 	doins "${T}"/BUILD.json
