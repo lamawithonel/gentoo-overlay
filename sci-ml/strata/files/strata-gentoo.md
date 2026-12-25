@@ -152,11 +152,55 @@ The source of the named families' engines is in the release, under
 `engine/src/`, and upstream's setup gets a ready-made engine through
 its signed update feed (or, for
 Hy4-Flash, Inkling-2-Mini, and Ling-3.2-Air, compiles one with
-`--build`).  This package builds only the Strata engine and never
-fetches one, so `strata-setup` stops when you choose one of those
-models.
+`--build`).  This package never fetches an engine.  It builds six of
+them from the release, each behind a USE flag that is off by default:
 
-AngelSlim's Hy4-Flash GGUF builds pass that check, because upstream
+| USE flag | Program | Models |
+| --- | --- | --- |
+| `dsv41` | `strata-dsv41` | DeepSeek-V4.1-Flash-1214 |
+| `glimmer` | `strata-glimmer` | Meta Muse-Glimmer 1.5 30B |
+| `hy4` | `strata-hy4` | Tencent Hy4-Flash (`.strata` form) |
+| `inkling` | `strata-inkling` | Inkling-2-Mini |
+| `ling32` | `strata-ling32` | inclusionAI Ling-3.2-Air |
+| `nemochonk` | `strata-nemochonk` | Mistral 5 Nano NemoChonk-Nano-95B-A7B |
+
+Each program goes into `/usr/lib/strata/engine/`, and
+`engine/BUILD.json` lists the ones built in `"engines"`.  For those
+models `strata-setup` runs the listed program as installed and writes
+its path into the config.  For a model whose flag is off, or for
+Qwen4-35B-A3B and feed models of their own shape, it stops.
+
+Qwen4-35B-A3B is left out.  Upstream runs it on the main `strata`
+engine built a second time with the `q4_lite` geometry, and its setup
+flow reads the engine's component manifests, which would take more
+than one more patch to setup.
+
+The `hy4` and `ling32` builds carry a patch each that drops the
+`-mavx2 -mfma -mf16c` upstream forces on a few of their files when the
+package builds for a CPU without all of AVX2, FMA3, F16C, and BMI2.
+Hy4-Flash then picks its AVX2 kernels at run time, and Ling-3.2-Air
+falls back to scalar code.  The other four need no patch:
+Inkling-2-Mini follows the main engine's CPU floor, and DeepSeek-V4.1,
+Muse-Glimmer, and NemoChonk choose their AVX2 and AVX-512 code at run
+time.
+
+Some engine sources cite notice files that the release does not hold:
+the DFlash 2 code in Inkling-2-Mini cites `notices/BASALT-MIT.txt`, and
+the DeepSeek-V4.1 code cites `third_party/project-maya/NOTICE.md`.
+Neither file is installed.
+
+What is tested: the package built through Portage, with its specs
+(`src_test`), for gfx1100 only: once with all six flags, `hipblaslt`,
+and `vision`, and once with `dsv41` alone and neither of the other two.
+Each installed engine program's `--version` ran on a CPU with AVX and
+no AVX2.  What is not: any GPU target other than gfx1100, a build with
+one of the other five engine flags alone, and the SELinux labels of the
+programs on a live system.  No engine program has loaded a model here,
+so their GPU kernels, and their CPU code paths under load, are
+untested.
+
+AngelSlim's Hy4-Flash GGUF builds use no engine program, with or
+without `hy4`, so this package's check does not stop them: upstream
 runs them on a Strata engine built with its Hy4-Flash GGUF code.  That
 code exists only in upstream's NVIDIA CUDA engine, so on an AMD card
 upstream's own check stops setup for them too.

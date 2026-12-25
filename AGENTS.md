@@ -62,6 +62,20 @@
      shared with 9999, moves every write to `/var/lib/strata`;
      `strata-setup` writes the configs.  A second patch passes
      short vectors to the bf16 WMMA builtins for Clang 23.
+     Six USE flags, off by default, build engine programs of
+     their own into `/usr/lib/strata/engine/strata-<flag>`, and
+     `engine/BUILD.json` lists them in `"engines"`: `inkling`,
+     `dsv41`, and `hy4` as extra targets of the main build, and
+     `glimmer` (`engine/src/glimmer`), `nemochonk`
+     (`engine/src/nemochonk/hip`, target `ncx`), and `ling32`
+     (`engine/src/ling32`) from CMake roots of their own in
+     `${WORKDIR}/engine-<flag>`.  The `hy4` and `ling32` builds
+     each carry a patch that drops forced AVX2 flags when
+     `STRATA_ISA_FLOOR` is set.  Qwen4 is left out: it needs a
+     second main-engine build and more than one setup patch.
+     Portage built all six together, and `dsv41` alone, for
+     gfx1100; none has loaded a model.  `files/strata-gentoo.md`
+     says what is untested.
    - `sec-policy/selinux-strata/` -- SELinux policy for
      sci-ml/strata.  Its version tracks the base policy.  The
      module's own files carry Fedora's `hsa_device_t` for
@@ -69,9 +83,14 @@
      stand, capping the base below the next patch bundle because
      two labels for one path fail the policy load.  From
      2.20260922 the base labels `/dev/kfd` itself, so the
-     2.20260922_p1-r1 ebuild carries a `POLICY_PATCH` that
+     2.20260922_p1-r2 ebuild carries a `POLICY_PATCH` that
      switches the module to `xserver_misc_device_t`, and its
      pkg_postinst reloads every module so the new base loads.
+     The shared `strata.fc` labels the six engine programs of
+     their own (`/usr/lib/strata/engine/strata-<family>`)
+     `strata_exec_t`; the r2 revisions of both versions are the
+     first with that label, so sci-ml/strata's atom must exclude
+     2.20260922_p1-r1.
      ::gentoo keywords both base versions stable on amd64 and
      arm64; keep both ebuilds until the maintainer drops the
      older one.
