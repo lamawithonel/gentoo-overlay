@@ -37,6 +37,9 @@
  - Ebuild packages, all following the standard Gentoo
    `<category>/<pkg>/<pkg>-<ver>.ebuild` + `metadata.xml` +
    `Manifest` layout:
+   - `acct-group/radiance/`, `acct-user/radiance/` -- the service
+     account for sci-ml/radiance (home `/var/lib/radiance`, groups
+     `render` and `video`).
    - `acct-group/strata/`, `acct-user/strata/` -- the service
      account for sci-ml/strata (home `/var/lib/strata`, groups
      `render` and `video`).  EAPI 9, as the acct eclasses allow
@@ -54,6 +57,28 @@
    - `media-fonts/bitter-pro/` — the Bitter Pro typeface
      (`inherit font`; successor to the deleted upstream of
      media-fonts/bitter).
+   - `sci-ml/radiance/` -- the Radiance inference server (ROCm
+     only), served by one `radiance.service` for all models.
+     Its plugins are in `/usr/$(get_libdir)/radiance`.  Three
+     patches make 127.0.0.1 the default address, add the
+     `RADIANCE_OFFLINE` switch to the downloader, and leave out
+     the code under LFM-1.0 and Fastino-Community unless
+     `USE=liquid-d1` or `USE=glide` is set; each carries its test
+     in upstream's C++ suite.
+     `files/radiance-clang23-builtins.h` reaches every HIP unit
+     through `HIPFLAGS`.  `AMDGPU_FLAGS` lists only targets whose
+     kernels Clang 23 has built.  2.13.0 has built, passed
+     `src_test`, and installed into an image under Portage three
+     times: for gfx1100 and for all nine targets, from the archive
+     of upstream's Codeberg repository, which is gone, and for
+     gfx1201 from the archive that `SRC_URI` names.  That one is
+     from a one-time read-only copy and has the same files.  No
+     kernel has run on a card.
+   - `sec-policy/selinux-radiance/` -- SELinux policy for
+     sci-ml/radiance, one ebuild.  It needs base policy 2.20260922
+     or later, which labels `/dev/kfd` itself, so it loads no
+     label for that device.  The `radiance_t` domain is
+     permissive.
    - `sci-ml/strata/` -- the Strata LLM engine (ROCm only) and
      its OpenAI-compatible server: a read-only tree in
      `/usr/lib/strata`, served by `strata@<tag>.service`.  The

@@ -1,0 +1,103 @@
+policy_module(radiance, 1.0.0)
+
+########################################
+#
+# Declarations
+#
+
+## <desc>
+##	<p>
+##	Allow radiance to download models: DNS lookups and TCP
+##	connections to the HTTP and HTTPS ports of any host.
+##	</p>
+## </desc>
+gen_tunable(radiance_download, false)
+
+type radiance_t;
+type radiance_exec_t;
+init_daemon_domain(radiance_t, radiance_exec_t)
+
+# shortcut: the rules below come from reading the source and are untested.
+# Permissive until AVCs from a real run refine them; drop it with that
+# capture.  Until then nothing is denied, and radiance_download only
+# changes what is logged.
+permissive radiance_t;
+
+type radiance_var_lib_t;
+files_type(radiance_var_lib_t)
+
+type radiance_tmp_t;
+files_tmp_file(radiance_tmp_t)
+
+########################################
+#
+# Local policy
+#
+
+allow radiance_t self:fifo_file rw_fifo_file_perms;
+# The server reads its CPU affinity and pins threads to CPUs.
+allow radiance_t self:process { signal_perms getsched setsched };
+# The io_uring ring that reads n-gram tables; without it the server falls
+# back to pread(2).
+allow radiance_t self:anon_inode { create map read write };
+allow radiance_t self:unix_stream_socket create_stream_socket_perms;
+allow radiance_t self:tcp_socket create_stream_socket_perms;
+
+# The base policy labels tcp 8000, the default port, soundd_port_t.  Bind it
+# as it is; a local relabel would take the port from soundd.
+corenet_tcp_bind_soundd_port(radiance_t)
+corenet_tcp_bind_generic_node(radiance_t)
+
+# State, models, caches, and tuning files; the server mmaps models.
+mmap_manage_files_pattern(radiance_t, radiance_var_lib_t, radiance_var_lib_t)
+manage_dirs_pattern(radiance_t, radiance_var_lib_t, radiance_var_lib_t)
+manage_lnk_files_pattern(radiance_t, radiance_var_lib_t, radiance_var_lib_t)
+files_search_var_lib(radiance_t)
+
+# hfget.sh keeps the file listing and the HTTP headers in mktemp files.
+manage_files_pattern(radiance_t, radiance_tmp_t, radiance_tmp_t)
+files_tmp_filetrans(radiance_t, radiance_tmp_t, file)
+
+# /proc/meminfo, /proc/cpuinfo, and the amdgpu and kfd sysfs nodes.
+kernel_read_system_state(radiance_t)
+dev_read_sysfs(radiance_t)
+# The server sizes its host memory pool to the cgroup's memory limit.
+fs_read_cgroup_files(radiance_t)
+# It counts its VRAM by host PID, once /proc/self/ns/pid shows that it runs
+# in the host's PID namespace.
+fs_getattr_nsfs_files(radiance_t)
+# hfget.sh runs df, and refuses a download when it shows no free space.
+fs_getattr_xattr_fs(radiance_t)
+
+dev_rw_dri(radiance_t)
+# ROCr opens /dev/kfd, which the base policy labels xserver_misc_device_t,
+# read-write and mmaps its doorbell and event pages.
+dev_rw_xserver_misc(radiance_t)
+dev_map_xserver_misc(radiance_t)
+
+# The server starts hfget.sh with /bin/sh; the script runs curl, jq, and
+# base tools.
+corecmd_exec_shell(radiance_t)
+corecmd_exec_bin(radiance_t)
+
+# ROCm, the plugins, and the tune symlink beside them.
+libs_use_ld_so(radiance_t)
+libs_use_shared_libs(radiance_t)
+files_read_usr_files(radiance_t)
+files_read_etc_files(radiance_t)
+miscfiles_read_localization(radiance_t)
+
+# stdout and stderr are the journal stream PID 1 hands over.
+init_use_fds(radiance_t)
+init_rw_inherited_stream_socket(radiance_t)
+
+# curl in hfget.sh is the only HTTP client.  Off by default: a complete
+# earlier download still serves.
+tunable_policy(`radiance_download',`
+	allow radiance_t self:udp_socket create_socket_perms;
+	allow radiance_t self:netlink_route_socket r_netlink_socket_perms;
+	corenet_tcp_connect_dns_port(radiance_t)
+	sysnet_read_config(radiance_t)
+	corenet_tcp_connect_http_port(radiance_t)
+	miscfiles_read_generic_certs(radiance_t)
+')

@@ -1,0 +1,7 @@
+/usr/bin/radiance	--	gen_context(system_u:object_r:radiance_exec_t,s0)
+
+/var/lib/radiance(/.*)?	gen_context(system_u:object_r:radiance_var_lib_t,s0)
+
+# No entry for the plugins in /usr/lib64/radiance (the base policy labels
+# them lib_t) or for /dev/kfd (it labels that xserver_misc_device_t, and
+# two specs for one path fail the policy load).

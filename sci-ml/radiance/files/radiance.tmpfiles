@@ -1,0 +1,8 @@
+# Where the service keeps its data.  disk-tier and prefix-cache are for settings
+# that are off by default.  models/ is not here: it may be a read-only bind
+# mount with another owner, which systemd-tmpfiles could not change.
+d /var/lib/radiance/cache        0750 radiance radiance
+d /var/lib/radiance/disk-tier    0750 radiance radiance
+d /var/lib/radiance/huggingface  0750 radiance radiance
+d /var/lib/radiance/prefix-cache 0750 radiance radiance
+d /var/lib/radiance/tune         0750 radiance radiance
